@@ -116,7 +116,7 @@ Startup progress comes from SQL operation status and observed server state, with
 
 World settings now edit MOTD, difficulty, game mode, force-game-mode, whitelist, player limit (1–6), view distance (2–6), simulation distance (2–4), spawn protection (0–32) and flight. The offline-only form includes a properties preview. API validation and independent root-helper validation reject protected keys, invalid values and resource increases. Properties are replaced atomically; actual saved file values are read back into the platform database after preparation and on worker startup.
 
-PvP is a saved world rule in this Minecraft version, not a server.properties key. The lifecycle worker applies the approved `minecraft:pvp` rule after a successful start before completing its start operation. Software remains the pinned Paper 26.3 Java server with Geyser/Floodgate Bedrock crossplay; the UI shows the software, build and edition explicitly. There is no world-converting edition switch.
+PvP uses `minecraft:pvp` on current Java releases, the older property on historical Java releases, and the Bedrock world rule on native Bedrock. The lifecycle worker applies the relevant rule after startup. Existing servers retain the pinned Paper 26.3/Geyser/Floodgate crossplay profile. Software selection and Java/Bedrock changes are separate checkpointed operations; changing edition requires a fresh world. There is no automatic world conversion. See [customization](CUSTOMIZATION.md) for supported catalogs and recovery behavior.
 
 Regression commands on the VPS, from `/opt/phirmy`, with isolated test DB credentials:
 
@@ -124,8 +124,24 @@ Regression commands on the VPS, from `/opt/phirmy`, with isolated test DB creden
 sudo env DB_NAME=phirmy_test DB_USER=phirmy_test MAIL_DISABLED=true /usr/local/bin/node --env-file=/etc/phirmy/api.env --import tsx --test tests/platform.test.ts
 sudo env DB_NAME=phirmy_test DB_USER=phirmy_test MAIL_DISABLED=true /usr/local/bin/node --env-file=/etc/phirmy/api.env --import tsx tests/console-stream.ts
 sudo python3 tests/properties-helper.py /usr/local/sbin/phirmy-world
+sudo python3 tests/artifact-boundary.py
 ```
 
 The helper test creates and removes its own random UUID fixture; it does not edit a tenant world. The SSE probe uses virtual rows in `phirmy_test` without creating a game container. Local browser QA uses mocked API responses, and is distinct from production log verification.
+
+The explicit catalog runtime probe creates its own temporary identity/world in the production database, uses the real worker and holds the single workload slot. Run only when no tenant is starting/running. It suppresses mail for its reserved test identity and removes only its own rows/container. `PHIRMY_PROBE_PROFILES=modpack` selects a subset; omit it for the complete representative suite. It verifies readiness protocols, not real client joins or every historical build.
+
+```sh
+sudo systemd-run --collect --unit=phirmy-catalog-probe --service-type=exec \
+  --property=WorkingDirectory=/opt/phirmy \
+  --property=EnvironmentFile=/etc/phirmy/worker.env \
+  --property=Environment=PHIRMY_RUN_DISPOSABLE_PROBE=true \
+  --property=MemoryMax=384M \
+  /usr/local/bin/node --import tsx tests/catalog-runtime.ts
+```
+
+Keep `CATALOG_VERIFIED=false` until representative runtime, content, configuration and checkpoint tests pass. The flag is independent of `HOSTING_VERIFIED`; new releases reset both flags. Restore normal hosting only after reconciliation, then enable the catalog after reviewing `/var/lib/phirmy/catalog-smoke.json` and STATUS. Restic artifact jobs explicitly use `/var/cache/phirmy-restic` because transient systemd units have no home directory.
+
+Preserve the completed full software report as `/var/lib/phirmy/catalog-runtime-core.json`, and the completed modpack/content recovery report as `/var/lib/phirmy/catalog-runtime-content.json` before another probe overwrites `catalog-smoke.json`. Review the current release's SQL/SSE/helper/browser checks, then run `sudo python3 /opt/phirmy/deploy/scripts/enable-catalog.py REVIEWED_RELEASE_ID`. Activation checks the active release identifier, installed helper hashes, both completed readiness/recovery reports, services and the single-slot node policy. It records the verification scope in `/var/lib/phirmy/catalog-verified.json`. This remains an operator review step, not a claim that old reports validate future code changes.
 
 Protocol references: [Wings origin/auth/log handling](https://github.com/pterodactyl/wings/blob/v1.13.4/router/websocket/websocket.go), [Paper server.properties](https://docs.papermc.io/paper/reference/server-properties/), [Paper PvP game-rule key](https://jd.papermc.io/paper/26.1.1/io/papermc/paper/registry/keys/GameRuleKeys.html).

@@ -6,9 +6,11 @@ import { config } from './config.ts';
 import { db, rows, exec, transaction } from './db.ts';
 import { panel, resources, power, command } from './panel.ts';
 import { shouldIdleStop } from './admission.ts';
-import { playerCount } from './minecraft.ts';
+import { playerCount, legacyPlayerCount } from './minecraft.ts';
+import { runtimeOf } from './catalog/routes.ts';
+import { processCatalogJob } from './catalog/jobs.ts';
 import { admit } from './scheduler.ts';
-import { watchConsole, appendConsole, consoleLines } from './events.ts';
+import { watchConsole, appendConsole, consoleLines, queryBedrockPlayers } from './events.ts';
 import { control } from './control.ts';
 import { queueEmail, deliverNotifications } from './notifications.ts';
 const execute = promisify(execFile);
@@ -101,7 +103,10 @@ async function reconcile() {
       }
       const [owner] = await rows('SELECT suspended FROM users WHERE id=?', [s.owner_id]);
       if (owner?.suspended) await requestStop(s, 'suspended');
-      const players = await playerCount(s.java_port);
+      const players =
+        runtimeOf(s).edition === 'bedrock'
+          ? await queryBedrockPlayers(s.id, s.engine_identifier)
+          : ((await playerCount(s.java_port)) ?? (await legacyPlayerCount(s.java_port)));
       if (s.state !== 'running' && players === null) {
         await exec(
           "UPDATE servers SET state='starting',memory_bytes=?,last_observed_at=UTC_TIMESTAMP(3) WHERE id=?",
@@ -114,7 +119,7 @@ async function reconcile() {
         "UPDATE servers SET state='running',players=?,empty_since=?,started_at=COALESCE(started_at,UTC_TIMESTAMP(3)),memory_bytes=?,last_observed_at=UTC_TIMESTAMP(3) WHERE id=?",
         [players, empty, data.attributes.resources.memory_bytes, s.id],
       );
-      if (s.state !== 'running') {
+      if (s.state !== 'running' && runtimeOf(s).edition !== 'bedrock') {
         await command(s.engine_identifier, 'worldborder set 2000');
       }
       const waiting = (await rows('SELECT server_id FROM queue_entries LIMIT 1')).length > 0;
@@ -254,6 +259,15 @@ async function requestStop(s: any, reason: string) {
 async function processOperation(op: any) {
   const [s] = await rows('SELECT * FROM servers WHERE id=?', [op.server_id]);
   const payload = typeof op.payload === 'string' ? JSON.parse(op.payload) : op.payload;
+  if (['software', 'addon', 'config', 'rollback'].includes(op.kind)) {
+    const result = await processCatalogJob(op, s, payload);
+    if (result === 'done') {
+      hydrated.delete(s.id);
+      await prepare({ ...s, runtime: payload.runtime || s.runtime });
+      await finish(op.id);
+    }
+    return;
+  }
   if (op.kind === 'provision') {
     let engine = await panel('/servers/external/' + s.id);
     if (!engine) {
@@ -311,18 +325,30 @@ async function processOperation(op: any) {
     if (!data) throw new Error('Engine server missing');
     if (data.attributes.current_state === 'running') {
       if (s.state !== 'running') {
-        if (Date.now() - new Date(op.dispatched_at).getTime() > 300000)
+        if (
+          Date.now() - new Date(op.dispatched_at).getTime() >
+          (['fabric', 'forge', 'neoforge'].includes(runtimeOf(s).software) ? 900000 : 300000)
+        )
           throw new Error('Java readiness deadline exceeded');
         return;
       }
       const preferences = typeof s.settings === 'string' ? JSON.parse(s.settings) : s.settings;
-      if (typeof preferences.pvp === 'boolean')
-        await command(s.engine_identifier, 'gamerule minecraft:pvp ' + String(preferences.pvp));
+      if (typeof preferences.pvp === 'boolean' && runtimeOf(s).modernPvp !== false)
+        await command(
+          s.engine_identifier,
+          'gamerule ' +
+            (runtimeOf(s).edition === 'bedrock' ? 'pvp' : 'minecraft:pvp') +
+            ' ' +
+            String(preferences.pvp),
+        );
       await finish(op.id);
       return;
     }
     if (data.attributes.current_state === 'starting') {
-      if (Date.now() - new Date(op.dispatched_at).getTime() > 300000)
+      if (
+        Date.now() - new Date(op.dispatched_at).getTime() >
+        (['fabric', 'forge', 'neoforge'].includes(runtimeOf(s).software) ? 900000 : 300000)
+      )
         throw new Error('Server startup deadline exceeded');
       return;
     }
@@ -395,7 +421,7 @@ async function processOperation(op: any) {
   if (op.kind === 'command') {
     const action = payload.action,
       value = String(payload.value);
-    if (action !== 'say' && !/^[A-Za-z0-9_. -]{1,32}$/.test(value))
+    if (!['say', 'raw'].includes(action) && !/^[A-Za-z0-9_. -]{1,32}$/.test(value))
       throw new Error('Invalid player name');
     const prefix: Record<string, string> = {
       say: 'say ',
@@ -404,8 +430,19 @@ async function processOperation(op: any) {
       op: 'op ',
       deop: 'deop ',
     };
-    if (!prefix[action] || /[\r\n\u0000]/.test(value)) throw new Error('Invalid command');
-    await command(s.engine_identifier, prefix[action] + value);
+    if ((action !== 'raw' && !prefix[action]) || /[\r\n\u0000]/.test(value))
+      throw new Error('Invalid command');
+    if (runtimeOf(s).edition === 'bedrock') {
+      prefix['whitelist-add'] = 'allowlist add ';
+      prefix['whitelist-remove'] = 'allowlist remove ';
+    }
+    await command(
+      s.engine_identifier,
+      (action === 'raw' ? '' : prefix[action]) +
+        (runtimeOf(s).edition === 'bedrock' && !['say', 'raw'].includes(action)
+          ? JSON.stringify(value)
+          : value),
+    );
     await finish(op.id);
     return;
   }
@@ -426,15 +463,16 @@ async function processOperation(op: any) {
           'POST',
           {
             name: 'Phirmy ' + op.id,
-            ignored: 'plugins\nlibraries\nversions\n.cache\nserver.jar\n*.pem',
+            ignored: 'plugins\nlibraries\nversions\n.cache\n.phirmy\nserver.jar\n*.pem',
             is_locked: false,
           },
           true,
         ));
-      await exec('INSERT INTO backups(id,server_id,engine_uuid) VALUES (?,?,?)', [
+      await exec('INSERT INTO backups(id,server_id,engine_uuid,runtime) VALUES (?,?,?,?)', [
         op.id,
         s.id,
         data.attributes.uuid,
+        JSON.stringify(runtimeOf(s)),
       ]);
       return;
     }
@@ -504,7 +542,7 @@ while (!stopping) {
     await reconcile();
     // Dispatch controls that do not start a workload. Start/provision are only dispatched by admit().
     await exec(
-      "UPDATE operations SET status='dispatched',dispatched_at=UTC_TIMESTAMP(3) WHERE status='pending' AND kind NOT IN ('start','provision','backup','restore')",
+      "UPDATE operations SET status='dispatched',dispatched_at=UTC_TIMESTAMP(3) WHERE status='pending' AND kind NOT IN ('start','provision','backup','restore','software','addon','config','rollback')",
     );
     for (const op of await rows(
       "SELECT * FROM operations WHERE status='dispatched' ORDER BY created_at LIMIT 20",

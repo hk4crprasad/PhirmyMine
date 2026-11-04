@@ -41,14 +41,11 @@ for name, url, digest in artifacts:
     path.chmod(0o644)
     print("Verified", name)
 (base / "manifest.json").write_text(json.dumps(artifacts, indent=2))
-subprocess.run(
-    [
-        "docker",
-        "pull",
-        "ghcr.io/pterodactyl/yolks@sha256:b49e026e9a1a7ea6be242d1dc8053c591e798f78e7c801bd23880e577cc81e89",
-    ],
-    check=True,
-)
+images = json.loads((Path(__file__).parent.parent / "runtime/images.json").read_text())
+for image in images.values():
+    subprocess.run(["docker", "pull", image], check=True)
+Path("/etc/phirmy/runtime-images.json").write_text(json.dumps(images))
+
 print(
     "Java runtime and crossplay binaries are installed; client compatibility still requires a play test."
 )

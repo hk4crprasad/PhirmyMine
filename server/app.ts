@@ -13,6 +13,7 @@ import { consoleLines, consoleState } from './events.ts';
 import { settingsSchema, settingsDefaults, software } from './settings.ts';
 import { z, ZodError } from 'zod';
 import { config } from './config.ts';
+import { registerCatalog, runtimeOf } from './catalog/routes.ts';
 import { db, rows, exec, transaction } from './db.ts';
 
 export const hash = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -142,7 +143,7 @@ export function makeApp({ testing = false } = {}) {
   }
   async function visible(s: any) {
     const [operation] = await rows(
-      "SELECT id,kind,status,phase,created_at,dispatched_at FROM operations WHERE server_id=? AND status IN ('pending','dispatched') ORDER BY created_at LIMIT 1",
+      "SELECT id,kind,status,phase,progress,created_at,dispatched_at FROM operations WHERE server_id=? AND status IN ('pending','dispatched') ORDER BY created_at LIMIT 1",
       [s.id],
     );
     const [position] = await rows(
@@ -166,7 +167,25 @@ export function makeApp({ testing = false } = {}) {
         ...settingsDefaults,
         ...(typeof s.settings === 'string' ? JSON.parse(s.settings) : s.settings),
       },
-      software,
+      software: {
+        ...software,
+        name: runtimeOf(s).label,
+        version: runtimeOf(s).version,
+        build: runtimeOf(s).build,
+        java: runtimeOf(s).java,
+        edition:
+          runtimeOf(s).software === 'crossplay'
+            ? 'Java + Bedrock crossplay'
+            : runtimeOf(s).edition === 'bedrock'
+              ? 'Bedrock Edition'
+              : 'Java Edition',
+      },
+      runtime: {
+        software: runtimeOf(s).software,
+        version: runtimeOf(s).version,
+        build: runtimeOf(s).build,
+        edition: runtimeOf(s).edition,
+      },
       operation: operation || null,
       queuePosition: Number(position?.position) || null,
     };
@@ -178,6 +197,7 @@ export function makeApp({ testing = false } = {}) {
       action,
     ]);
   }
+  registerCatalog(app, { owned, user, audit, testing });
   app.get('/health/live', async () => ({ ok: true }));
   app.get('/health/ready', async () => {
     await rows('SELECT 1');
@@ -419,11 +439,11 @@ export function makeApp({ testing = false } = {}) {
       if (kind === 'command')
         payload = z
           .object({
-            action: z.enum(['say', 'whitelist-add', 'whitelist-remove', 'op', 'deop']),
+            action: z.enum(['say', 'raw', 'whitelist-add', 'whitelist-remove', 'op', 'deop']),
             value: z
               .string()
               .min(1)
-              .max(100)
+              .max(500)
               .regex(/^[^\r\n\u0000]*$/),
           })
           .parse(req.body);
@@ -451,6 +471,30 @@ export function makeApp({ testing = false } = {}) {
             fail(409, 'Idempotency key was already used for a different operation');
           return existing.id;
         }
+        if (kind === 'restore') {
+          const [saved] = await rows(
+            'SELECT runtime,status FROM backups WHERE id=? AND server_id=?',
+            [payload.backupId, s.id],
+            c,
+          );
+          if (!saved) fail(404, 'Backup not found');
+          if (saved.status !== 'ready') fail(409, 'Backup is not ready to restore');
+          const previous = saved.runtime
+            ? typeof saved.runtime === 'string'
+              ? JSON.parse(saved.runtime)
+              : saved.runtime
+            : { software: 'crossplay', version: '26.3' };
+          if (
+            previous.software !== runtimeOf(locked).software ||
+            previous.version !== runtimeOf(locked).version
+          )
+            fail(
+              409,
+              'This world backup belongs to different software. Use its complete recovery checkpoint instead.',
+            );
+        }
+        if (kind === 'start' && locked.reservation)
+          fail(409, 'Reserved capacity needs operator verification');
         if (kind === 'start' && locked.state === 'queued') fail(409, 'Server is already queued');
         if (kind === 'start' && !['offline', 'queued'].includes(locked.state))
           fail(409, 'Server must be offline before starting');
@@ -660,7 +704,16 @@ export function makeApp({ testing = false } = {}) {
         c,
       );
       if (!failed || !server || server.deleted_at) fail(409, 'Operation is no longer retryable');
-      const resource = ['start', 'provision', 'backup', 'restore'].includes(failed.kind);
+      const resource = [
+        'start',
+        'provision',
+        'backup',
+        'restore',
+        'software',
+        'addon',
+        'config',
+        'rollback',
+      ].includes(failed.kind);
       if (resource) {
         if (node.maintenance || node.backup_active) fail(503, 'Hosting is in maintenance');
         if (server.reservation)

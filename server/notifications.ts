@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { rows, exec } from './db.ts';
 import { sendEmail, type EmailData, type EmailKind } from './email.ts';
 export async function queueEmail(userId: string, kind: EmailKind, data: EmailData, dedupe: string) {
+  const [recipient] = await rows('SELECT google_sub FROM users WHERE id=?', [userId]);
+  if (String(recipient?.google_sub).startsWith('phirmy-runtime-probe-')) return;
   await exec(
     'INSERT IGNORE INTO notifications(id,user_id,kind,dedupe_key,payload) VALUES (?,?,?,?,?)',
     [randomUUID(), userId, kind, dedupe, JSON.stringify(data)],

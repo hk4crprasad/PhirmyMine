@@ -39,3 +39,17 @@
 - [ ] Issue initial invitation and publish accurate status/limits.
 
 Never mark an item complete solely because a source file exists. Record the evidence and known limitations in STATUS.
+
+## Customization expansion (2026-11-04)
+
+- [x] Research official software APIs and Modrinth compatibility/dependency metadata.
+- [x] Add per-server software/edition/build records and pinned Java images.
+- [x] Add scheduled artifact jobs, encrypted pre-change checkpoints and full-volume rollback.
+- [x] Add compatible mods/plugins, exact releases, dependency previews and enable/disable/remove controls.
+- [x] Add bounded Modrinth modpack planning and configuration-file editing.
+- [x] Add consistent software/content/configuration pages and mobile browser checks.
+- [x] Verify SQL ownership boundaries, unsafe path rejection and root helper boundaries.
+- [ ] Finish real disposable runtime/content/modpack/checkpoint tests and enable the catalog gate.
+- [ ] Verify representative modded clients and long-running pack stability before expanding capacity.
+
+CurseForge stays disabled by user request. Hangar, Spiget, Spigot BuildTools and native Bedrock add-on catalogs remain future work, not hidden fallback downloads. Provider catalogs and installed files are version-specific; this VPS cannot run every modpack or guarantee every historical version.

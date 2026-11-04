@@ -46,6 +46,7 @@ api.update(
         "DB_NAME": "phirmy",
         "PORT": "3100",
         "HOSTING_VERIFIED": "false",
+        "CATALOG_VERIFIED": "false",
         "INTERNAL_CONTROL_SECRET": cfg["INTERNAL_CONTROL_SECRET"],
         "NODE_ENV": "production",
     }
@@ -60,6 +61,7 @@ worker = {
     "PTERO_OWNER_ID": keys["owner"],
     "PTERO_EGG_ID": keys["egg"],
     "PTERO_NODE_ID": keys["node"],
+    "PTERO_BEDROCK_EGG_ID": keys.get("bedrock_egg", 0),
     "NODE_ENV": "production",
     "INTERNAL_CONTROL_SECRET": cfg["INTERNAL_CONTROL_SECRET"],
 }
@@ -93,7 +95,9 @@ envfile(
 )
 # Only this specific program may elevate. It validates UUID/action/values and uses a fixed data root.
 sudo = Path("/etc/sudoers.d/phirmy-world")
-sudo.write_text("phirmy-worker ALL=(root) NOPASSWD: /usr/local/sbin/phirmy-world *\n")
+sudo.write_text(
+    "phirmy-worker ALL=(root) NOPASSWD: /usr/local/sbin/phirmy-world *, /usr/local/sbin/phirmy-artifacts *\n"
+)
 sudo.chmod(0o440)
 subprocess.run(["visudo", "-cf", str(sudo)], check=True)
 # Migrate as root; runtime DB accounts need no schema mutation privilege.

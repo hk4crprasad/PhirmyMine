@@ -3,6 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { rows } from './db.ts';
+import { configurationHelper } from './catalog/files.ts';
 import { panel } from './panel.ts';
 let downloads = 0;
 export const control = createServer(async (req, res) => {
@@ -14,6 +15,31 @@ export const control = createServer(async (req, res) => {
     !timingSafeEqual(Buffer.from(actual), Buffer.from(expected))
   ) {
     res.writeHead(403).end();
+    return;
+  }
+  const files = /^\/files\/([0-9a-f-]{36})(?:\?(.*))?$/.exec(req.url || '');
+  if (req.method === 'GET' && files) {
+    try {
+      const [server] = await rows(
+        'SELECT engine_uuid FROM servers WHERE id=? AND deleted_at IS NULL',
+        [files[1]],
+      );
+      if (!server?.engine_uuid) {
+        res.writeHead(404).end();
+        return;
+      }
+      const path = new URLSearchParams(files[2] || '').get('path');
+      const result = await configurationHelper(
+        path ? 'read' : 'list',
+        server.engine_uuid,
+        path || undefined,
+      );
+      res
+        .writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        .end(JSON.stringify(result));
+    } catch {
+      res.writeHead(400).end(JSON.stringify({ error: 'Configuration file unavailable' }));
+    }
     return;
   }
   const match = /^\/download\/([0-9a-f-]{36})\/([0-9a-f-]{36})$/.exec(req.url || '');

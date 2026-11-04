@@ -58,6 +58,11 @@ if previous:
     if old.is_symlink():
         old.unlink()
     old.symlink_to(previous)
+shutil.copyfile(
+    release / "deploy/runtime/images.json", "/etc/phirmy/runtime-images.json"
+)
+os.chmod("/etc/phirmy/runtime-images.json", 0o644)
+subprocess.run(["php", str(release / "deploy/scripts/bedrock-egg.php")], check=True)
 subprocess.run(
     ["python3", str(release / "deploy/scripts/service-config.py")], check=True
 )
@@ -77,6 +82,7 @@ for source, target in [
     ("network.py", "phirmy-network"),
     ("edge-trust.py", "phirmy-edge-trust"),
     ("world-helper.py", "phirmy-world"),
+    ("artifacts.py", "phirmy-artifacts"),
     ("firewall.sh", "phirmy-firewall"),
     ("backup.py", "phirmy-backup"),
 ]:

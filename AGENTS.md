@@ -23,7 +23,7 @@ Build and deploy the invite-only beta of a public free Minecraft hosting service
 - At most two game workloads; 2,304 MiB actual container limit each, 1,536 MiB JVM heap, CPU 100%, six players, two GiB disk. Installers count as workloads. Start with one enabled slot until load testing passes.
 - SQL is authoritative for operations and reservations. Never free a reservation until shutdown is confirmed. Unknown network results require reconciliation, not blind re-provisioning.
 - Separate requested and observed state. Failed player queries are unknown, not zero. Crash retries are bounded. Poll and reconcile after worker/host restarts before admission.
-- Users cannot install arbitrary executable plugins, change startup/image/allocations, or access unrestricted files/console commands in the beta.
+- Users may select supported software/versions and install provider-resolved mods/plugins through checkpointed, scheduled operations, as explicitly requested on 2026-11-04. Installers execute only in limited Wings containers. Users cannot set arbitrary host startup/image/allocations or host paths.
 - Enforce ownership on every route, event stream, backup, and operation. Escape log text. No shell interpolation from user input.
 - Container isolation includes Azure metadata, host services, other containers, private address ranges, and IPv6 parity.
 - Use static, reviewed download versions/digests and a lockfile. Do not enable automatic container updates.

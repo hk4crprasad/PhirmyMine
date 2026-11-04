@@ -14,9 +14,14 @@ import {
   Plus,
   Check,
   LoaderCircle,
+  Package,
+  Layers,
+  FileText,
+  Blocks,
 } from 'lucide-react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import { SoftwarePage, ContentPage, ModpacksPage, FilesPage } from './customize.tsx';
 const API = 'https://apic.phirmy.com';
 type Status = { maintenance: boolean; slots: number; active: number; queued: number };
 type Session = {
@@ -44,12 +49,14 @@ type Server = {
     edition: string;
     geyser: string;
   };
+  runtime: { software: string; version: string; build: string; edition: string };
   operation: null | {
     id: string;
     kind: string;
     status: string;
     created_at: string;
     dispatched_at: string | null;
+    progress?: string;
   };
 };
 let csrf = '';
@@ -92,6 +99,10 @@ const navIcons: Record<string, React.ElementType> = {
   backups: HardDrive,
   activity: History,
   admin: Flag,
+  software: Layers,
+  addons: Package,
+  modpacks: Blocks,
+  files: FileText,
 };
 function Island() {
   const cubes = Array.from({ length: 7 }, (_, x) => Array.from({ length: 7 }, (_, y) => ({ x, y })))
@@ -369,6 +380,10 @@ function Progress({ server, onConsole }: { server: Server; onConsole: () => void
     settings: 'Saving server properties',
     delete: 'Removing your world',
     command: 'Sending your command',
+    software: 'Installing server software',
+    addon: 'Changing mods or plugins',
+    config: 'Saving configuration',
+    rollback: 'Restoring recovery checkpoint',
   };
   const active =
     operation ||
@@ -401,13 +416,14 @@ function Progress({ server, onConsole }: { server: Server; onConsole: () => void
             {server.state === 'queued' && server.queuePosition ? ' · #' + server.queuePosition : ''}
           </strong>
           <p>
-            {server.state === 'starting'
-              ? 'Loading Paper, plugins and world chunks. First starts can take a minute.'
-              : server.state === 'queued'
-                ? 'Your request is saved. It will start automatically when capacity is available.'
-                : operation?.kind === 'settings'
-                  ? 'The changes are being applied to server.properties.'
-                  : 'Progress updates automatically; you can follow the server output below.'}
+            {operation?.progress ||
+              (server.state === 'starting'
+                ? 'Loading Paper, plugins and world chunks. First starts can take a minute.'
+                : server.state === 'queued'
+                  ? 'Your request is saved. It will start automatically when capacity is available.'
+                  : operation?.kind === 'settings'
+                    ? 'The changes are being applied to server.properties.'
+                    : 'Progress updates automatically; you can follow the server output below.')}
           </p>
         </div>
         <button className="text-button" onClick={onConsole}>
@@ -472,7 +488,12 @@ function PropertiesEditor({
           <span>EDITION</span>
           <strong>{server.software.edition}</strong>
           <small>
-            Geyser {server.software.geyser} · Java {server.software.java}
+            {server.runtime.software === 'crossplay'
+              ? 'Geyser ' + server.software.geyser + ' · '
+              : ''}
+            {server.runtime.edition === 'java'
+              ? 'Java ' + server.software.java
+              : 'Native Bedrock server'}
           </small>
         </div>
       </div>
@@ -706,7 +727,11 @@ function Dashboard() {
         {[
           ['overview', 'Your world'],
           ['console', 'Live console'],
+          ['software', 'Software & editions'],
+          ['addons', 'Mods & plugins'],
+          ['modpacks', 'Modpacks'],
           ['settings', 'World settings'],
+          ['files', 'Configuration files'],
           ['backups', 'Backups'],
           ['activity', 'Activity'],
           ...(u?.role === 'admin' ? [['admin', 'Administration']] : []),
@@ -1066,7 +1091,11 @@ function Dashboard() {
                     <article>
                       <span>EDITION</span>
                       <strong>
-                        Java <small>+ Bedrock · {server.software.version}</small>
+                        {server.runtime.edition === 'bedrock' ? 'Bedrock' : 'Java'}{' '}
+                        <small>
+                          {server.runtime.software === 'crossplay' ? '+ Bedrock · ' : ''}
+                          {server.software.version}
+                        </small>
                       </strong>
                     </article>
                   </div>
@@ -1075,7 +1104,7 @@ function Dashboard() {
                       <p className="eyebrow">BRING YOUR PEOPLE</p>
                       <h2>One world. Two ways in.</h2>
                     </div>
-                    <div className="address">
+                    <div className="address" hidden={server.runtime.edition === 'bedrock'}>
                       <span>JAVA EDITION</span>
                       <button
                         title="Copy Java address"
@@ -1088,7 +1117,13 @@ function Dashboard() {
                         <Copy size={16} aria-hidden="true" />
                       </button>
                     </div>
-                    <div className="address">
+                    <div
+                      className="address"
+                      hidden={
+                        server.runtime.edition !== 'bedrock' &&
+                        server.runtime.software !== 'crossplay'
+                      }
+                    >
                       <span>BEDROCK EDITION</span>
                       <button
                         title="Copy Bedrock address"
@@ -1106,6 +1141,14 @@ function Dashboard() {
                     </div>
                   </section>
                 </>
+              ) : tab === 'software' ? (
+                <SoftwarePage server={server} api={api} perform={action} busy={busy} />
+              ) : tab === 'addons' ? (
+                <ContentPage server={server} api={api} perform={action} busy={busy} />
+              ) : tab === 'modpacks' ? (
+                <ModpacksPage server={server} api={api} perform={action} busy={busy} />
+              ) : tab === 'files' ? (
+                <FilesPage server={server} api={api} perform={action} busy={busy} />
               ) : tab === 'console' ? (
                 <section className="panel">
                   <h2>A window into your world</h2>
@@ -1148,6 +1191,7 @@ function Dashboard() {
                     }}
                   >
                     <select name="action" aria-label="Action">
+                      <option value="raw">Server command</option>
                       <option value="say">Say something</option>
                       <option value="whitelist-add">Whitelist add</option>
                       <option value="whitelist-remove">Whitelist remove</option>
@@ -1157,9 +1201,9 @@ function Dashboard() {
                     <input
                       name="value"
                       aria-label="Message or player name"
-                      placeholder="Message or player name"
+                      placeholder="Command, message or player name"
                       required
-                      maxLength={100}
+                      maxLength={500}
                     />
                     <button className="button" disabled={busy || server.state !== 'running'}>
                       Send <ArrowUpRight size={15} aria-hidden="true" />

@@ -13,7 +13,10 @@ flowchart LR
   Worker --> SQL
   Worker --> Panel
   Panel --> Wings
-  Wings --> Containers[Paper + Geyser + Floodgate]
+  Wings --> Containers[Java / mod loaders / native Bedrock]
+  API --> Catalogs[Official software providers + Modrinth]
+  Worker --> ArtifactHelper[Fixed artifact helper]
+  ArtifactHelper --> Checkpoints[Encrypted recovery checkpoints]
   Players --> Containers
   Backup --> AzureBlob[Encrypted Azure Blob backups]
 ```
@@ -65,7 +68,7 @@ Public users have no Panel account. A non-admin Panel service account owns game 
 
 Game containers may not reach Azure metadata, private/VNet networks, management services, or other tenants. Apply DOCKER-USER/FORWARD plus INPUT rules, not UFW alone. Restrict new outbound connections to approved DNS servers, public HTTPS and the public STUN ports used by Geyser NetherNet. Disable container IPv6 unless matching controls exist. Test DNS-rebinding and host gateway paths. Keep host managed-identity credentials inaccessible to game containers.
 
-Only curated Paper/Geyser/Floodgate binaries and validated server properties are supported. Java online mode stays enabled; Floodgate authenticates Bedrock. Tenant UI cannot change binaries, image, startup, network allocations, RAM, or plugins. Escape logs and constrain every settings/command action. Upload/remote-download/archive endpoints are not exposed to tenants.
+Software versions and executable content come from approved provider metadata and are pinned to exact files and hashes. Required dependencies are resolved before installation. The fixed root artifact helper checkpoints and stages files for a confirmed stopped server; installers execute only inside resource-limited Wings containers. Java online mode stays enabled; the crossplay profile uses Floodgate for Bedrock. Tenant UI cannot set arbitrary host startup, images, allocations or RAM. Escape logs and constrain every settings/command action. Arbitrary download URLs, host paths and unrestricted archives are not accepted. See [customization](CUSTOMIZATION.md) for the enabled provider adapters, file budgets, configuration boundary and feature gate.
 
 ## Recovery
 

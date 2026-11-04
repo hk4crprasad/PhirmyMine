@@ -36,6 +36,9 @@ before(async () => {
 });
 beforeEach(async () => {
   for (const table of [
+    'server_addons',
+    'catalog_plans',
+    'software_checkpoints',
     'audit_events',
     'notifications',
     'queue_entries',
@@ -68,6 +71,82 @@ beforeEach(async () => {
 after(async () => {
   await app.close();
   await db.end();
+});
+test('content cannot be enabled while a required dependency is disabled', async () => {
+  const id = await server();
+  for (const [project, dependencies, enabled] of [
+    ['parent', ['dependency'], false],
+    ['dependency', [], false],
+  ] as const)
+    await exec(
+      'INSERT INTO server_addons(server_id,project_id,version_id,metadata,enabled) VALUES (?,?,?,?,?)',
+      [
+        id,
+        project,
+        'v1',
+        JSON.stringify({ projectId: project, versionId: 'v1', name: project, dependencies }),
+        enabled,
+      ],
+    );
+  const response = await app.inject({
+    method: 'POST',
+    url: '/v1/servers/' + id + '/addons/manage',
+    headers: headers(),
+    payload: { projectId: 'parent', action: 'enable' },
+  });
+  assert.equal(response.statusCode, 409);
+  assert.match(response.json().error, /dependencies/);
+  assert.equal((await rows('SELECT id FROM operations WHERE server_id=?', [id])).length, 0);
+});
+test('enabling content checks declarations from already enabled projects', async () => {
+  const id = await server();
+  for (const item of [
+    { projectId: 'a', enabled: true, incompatible: [{ projectId: 'b' }] },
+    { projectId: 'b', enabled: false, incompatible: [] },
+  ])
+    await exec(
+      'INSERT INTO server_addons(server_id,project_id,version_id,metadata,enabled) VALUES (?,?,?,?,?)',
+      [
+        id,
+        item.projectId,
+        'v1',
+        JSON.stringify({ ...item, versionId: 'v1', name: item.projectId, dependencies: [] }),
+        item.enabled,
+      ],
+    );
+  const response = await app.inject({
+    method: 'POST',
+    url: '/v1/servers/' + id + '/addons/manage',
+    headers: headers(),
+    payload: { projectId: 'b', action: 'enable' },
+  });
+  assert.equal(response.statusCode, 422);
+  assert.match(response.json().error, /conflicts/);
+  assert.equal((await rows('SELECT id FROM operations WHERE server_id=?', [id])).length, 0);
+});
+test('world restores reject missing, foreign and software-incompatible backups before admission', async () => {
+  const id = await server(),
+    foreign = await server(b, 25566);
+  const backupId = randomUUID();
+  await exec(
+    "INSERT INTO backups(id,server_id,engine_uuid,status,runtime) VALUES (?,?,?,'ready',?)",
+    [backupId, id, randomUUID(), JSON.stringify({ software: 'vanilla', version: '1.21.1' })],
+  );
+  for (const [target, token, backup, expected] of [
+    [id, rawA, randomUUID(), 404],
+    [foreign, rawB, backupId, 404],
+    [id, rawA, backupId, 409],
+  ] as const) {
+    const result = await app.inject({
+      method: 'POST',
+      url: '/v1/servers/' + target + '/restore',
+      headers: headers(token),
+      payload: { backupId: backup, confirmName: 'Test world' },
+    });
+    assert.equal(result.statusCode, expected, result.body);
+  }
+  assert.equal((await rows('SELECT id FROM operations')).length, 0);
+  assert.equal((await rows('SELECT server_id FROM queue_entries')).length, 0);
 });
 async function server(owner = a, port = 25565) {
   const id = randomUUID();
@@ -381,4 +460,63 @@ test('owned server presentation includes current processing operation, queue and
   assert.equal(body.engine_uuid, undefined);
   const listed = await app.inject({ method: 'GET', url: '/v1/servers', headers: headers() });
   assert.equal(listed.json().servers[0].operation.id, body.operation.id);
+});
+
+test('new software, content, recovery and configuration routes enforce ownership', async () => {
+  const id = await server();
+  for (const path of ['/software', '/addons/search', '/files']) {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/v1/servers/' + id + path,
+      headers: headers(rawB),
+    });
+    assert.equal(res.statusCode, 404, res.body);
+  }
+  for (const path of [
+    '/software',
+    '/addons/plan',
+    '/addons/install',
+    '/modpacks/plan',
+    '/modpacks/install',
+    '/files',
+    '/software/rollback',
+  ]) {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/servers/' + id + path,
+      headers: headers(rawB),
+      payload: {},
+    });
+    assert.equal(res.statusCode, 404, res.body);
+  }
+});
+test('configuration paths and invalid JSON cannot enqueue protected file writes', async () => {
+  const id = await server();
+  for (const payload of [
+    { path: 'plugins/../../server.properties', content: 'online-mode=false' },
+    { path: 'plugins/Bad/start.sh', content: 'exit 0' },
+    { path: 'config/test.json', content: '{' },
+    { path: 'config/test.txt', content: 'bad\u0000' },
+  ]) {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/servers/' + id + '/files',
+      headers: headers(),
+      payload,
+    });
+    assert.equal(res.statusCode, 400, res.body);
+  }
+  assert.equal((await rows('SELECT id FROM operations')).length, 0);
+  const saved = await app.inject({
+    method: 'POST',
+    url: '/v1/servers/' + id + '/files',
+    headers: headers(),
+    payload: { path: 'config/test.json', content: '{}' },
+  });
+  assert.equal(saved.statusCode, 202, saved.body);
+  const [op] = await rows('SELECT kind,status FROM operations WHERE id=?', [
+    saved.json().operationId,
+  ]);
+  assert.equal(op.kind, 'config');
+  assert.equal(op.status, 'pending');
 });

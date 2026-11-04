@@ -32,7 +32,70 @@ if not os.path.ismount(root):
 path = root / server
 if path.is_symlink() or (path.exists() and path.resolve() != path):
     raise SystemExit("invalid volume path")
+
+
+def safe_target(relative):
+    target = path / relative
+    for current in [target, *target.parents]:
+        if current == path:
+            break
+        if current.is_symlink():
+            raise SystemExit("unexpected tenant symlink")
+    return target
+
+
+def bounded_text(target, maximum):
+    if not target.is_file() or target.stat().st_size > maximum:
+        raise SystemExit("managed text file is invalid or too large")
+    with target.open("rb") as source:
+        content = source.read(maximum + 1)
+    if len(content) > maximum:
+        raise SystemExit("managed text file is too large")
+    return content.decode("utf8")
+
+
+if action in ("prepare", "settings"):
+    container = subprocess.run(["docker", "inspect", server], capture_output=True)
+    if container.returncode and not re.fullmatch(
+        rb"Error(?: response from daemon)?: No such (?:object|container): "
+        + server.encode()
+        + rb"\s*",
+        container.stderr,
+        flags=re.IGNORECASE,
+    ):
+        raise SystemExit("container state could not be confirmed")
+    if (
+        container.returncode == 0
+        and json.loads(container.stdout)[0]["State"]["Running"]
+    ):
+        raise SystemExit("server must be stopped before changing managed files")
+runtime_path = safe_target(".phirmy/runtime.json")
+runtime = (
+    json.loads(bounded_text(runtime_path, 128 * 1024))
+    if runtime_path.exists()
+    else {"software": "crossplay", "version": "26.3"}
+)
+if runtime.get("software") not in [
+    "crossplay",
+    "vanilla",
+    "paper",
+    "purpur",
+    "fabric",
+    "forge",
+    "neoforge",
+    "bedrock",
+]:
+    raise SystemExit("invalid runtime")
+native_bedrock = runtime["software"] == "bedrock"
+version = str(runtime.get("version", "26.3"))
+modern_pvp = (
+    native_bedrock
+    or not version.startswith("1.")
+    or tuple(([int(v) for v in re.findall(r"\d+", version)[:3]] + [0, 0, 0])[:3])
+    >= (1, 21, 9)
+)
 # Keep this independent validation boundary in sync with server/settings.ts.
+modern_pvp = runtime.get("modernPvp", modern_pvp)
 property_defaults = {
     "motd": "A Phirmy world",
     "difficulty": "normal",
@@ -71,15 +134,19 @@ def decode_value(value):
 
 
 def read_properties():
-    properties = path / "server.properties"
-    if properties.is_symlink() or not properties.is_file():
-        raise SystemExit("invalid properties file")
+    properties = safe_target("server.properties")
     result = dict(property_defaults)
-    for line in properties.read_text().splitlines():
+    for line in bounded_text(properties, 64 * 1024).splitlines():
         key, separator, value = line.partition("=")
+        if native_bedrock:
+            key = {
+                "server-name": "motd",
+                "allow-list": "white-list",
+                "tick-distance": "simulation-distance",
+            }.get(key, key)
         if not separator or key not in property_defaults:
             continue
-        value = decode_value(value)
+        value = value if native_bedrock else decode_value(value)
         original = property_defaults[key]
         if isinstance(original, bool):
             result[key] = value.lower() == "true"
@@ -161,51 +228,93 @@ if action == "prepare":
     )
     uid = pwd.getpwnam("pterodactyl").pw_uid
     gid = pwd.getpwnam("pterodactyl").pw_gid
-    for filename, target in [
-        ("paper.jar", "server.jar"),
-        ("Geyser-Spigot.jar", "plugins/Geyser-Spigot.jar"),
-        ("floodgate-spigot.jar", "plugins/floodgate-spigot.jar"),
-    ]:
-        dest = path / target
-        dest.parent.mkdir(exist_ok=True)
-        # Binary paths are entirely operator-controlled and immutable to tenants.
-        if dest.is_symlink():
-            raise SystemExit("unexpected binary symlink")
-        source = Path("/opt/phirmy-runtime") / filename
-        import hashlib
+    if runtime["software"] == "crossplay":
+        for filename, target in [
+            ("paper.jar", "server.jar"),
+            ("Geyser-Spigot.jar", "plugins/Geyser-Spigot.jar"),
+            ("floodgate-spigot.jar", "plugins/floodgate-spigot.jar"),
+        ]:
+            dest = safe_target(target)
+            dest.parent.mkdir(exist_ok=True)
+            # Binary paths are entirely operator-controlled and immutable to tenants.
+            if dest.is_symlink():
+                raise SystemExit("unexpected binary symlink")
+            source = Path("/opt/phirmy-runtime") / filename
+            import hashlib
 
-        valid = (
-            dest.exists()
-            and hashlib.file_digest(dest.open("rb"), "sha256").digest()
-            == hashlib.file_digest(source.open("rb"), "sha256").digest()
-        )
-        if not valid:
-            temporary = path / (".phirmy-" + uuid.uuid4().hex)
-            with temporary.open("xb") as out, source.open("rb") as original:
-                shutil.copyfileobj(original, out)
-            os.replace(temporary, dest)
-    properties = path / "server.properties"
+            valid = (
+                dest.exists()
+                and hashlib.file_digest(dest.open("rb"), "sha256").digest()
+                == hashlib.file_digest(source.open("rb"), "sha256").digest()
+            )
+            if not valid:
+                temporary = path / (".phirmy-" + uuid.uuid4().hex)
+                with temporary.open("xb") as out, source.open("rb") as original:
+                    shutil.copyfileobj(original, out)
+                os.replace(temporary, dest)
+    properties = safe_target("server.properties")
     if not properties.exists():
         properties.write_text(
             "server-ip=0.0.0.0\nserver-port="
             + str(port - 19132 + 25565)
             + "\nonline-mode=true\nenforce-secure-profile=false\nmax-players=6\nview-distance=6\nsimulation-distance=4\nspawn-protection=0\nwhite-list=false\nmotd=A Phirmy world\ndifficulty=normal\ngamemode=survival\nforce-gamemode=false\nallow-flight=false\nenable-query=false\nenable-rcon=false\nmax-world-size=1000\n"
         )
-    eula = path / "eula.txt"
+    eula = safe_target("eula.txt")
     if not eula.exists():
         eula.write_text("eula=true\n")
-    geyser = path / "plugins/Geyser-Spigot/config.yml"
-    geyser.parent.mkdir(exist_ok=True)
-    if not geyser.exists():
-        geyser.write_text(
-            "bedrock:\n  address: 0.0.0.0\n  port: "
-            + str(port)
-            + "\n  clone-remote-port: false\n  transport: nethernet\njava:\n  address: auto\n  port: "
-            + str(port - 19132 + 25565)
-            + "\n  auth-type: floodgate\nremote:\n  address: auto\n  port: "
-            + str(port - 19132 + 25565)
-            + "\n  auth-type: floodgate\nsignaling:\n  mode: builtin\n  builtin:\n    advertise-addresses:\n      - 4.240.114.186\nconfig-version: 4\n"
+    if runtime["software"] == "crossplay":
+        geyser = safe_target("plugins/Geyser-Spigot/config.yml")
+        geyser.parent.mkdir(exist_ok=True)
+        if not geyser.exists():
+            geyser.write_text(
+                "bedrock:\n  address: 0.0.0.0\n  port: "
+                + str(port)
+                + "\n  clone-remote-port: false\n  transport: nethernet\njava:\n  address: auto\n  port: "
+                + str(port - 19132 + 25565)
+                + "\n  auth-type: floodgate\nremote:\n  address: auto\n  port: "
+                + str(port - 19132 + 25565)
+                + "\n  auth-type: floodgate\nsignaling:\n  mode: builtin\n  builtin:\n    advertise-addresses:\n      - 4.240.114.186\nconfig-version: 4\n"
+            )
+    # Software archives and packs cannot replace host-managed authentication/allocations.
+    managed_properties = {
+        "server-port": str(port if native_bedrock else port - 19132 + 25565),
+        "online-mode": "true",
+        "enable-rcon": "false",
+    }
+    if native_bedrock:
+        managed_properties.update(
+            {
+                "server-portv6": str(port),
+                "transport": "nethernet",
+                "server-ip": "0.0.0.0",
+                "server-udp-ports": "4.240.114.186:" + str(port) + ":" + str(port),
+                "enable-lan-visibility": "false",
+                "server-name": read_properties()["motd"],
+                "max-players": str(min(6, max(1, read_properties()["max-players"]))),
+                "allow-list": str(read_properties()["white-list"]).lower(),
+                "tick-distance": str(
+                    min(4, max(2, read_properties()["simulation-distance"]))
+                ),
+            }
         )
+    else:
+        managed_properties.update(
+            {
+                "server-ip": "0.0.0.0",
+                "max-world-size": "1000",
+                "max-players": str(min(6, max(1, read_properties()["max-players"]))),
+            }
+        )
+    lines = bounded_text(properties, 64 * 1024).splitlines()
+    for key, value in managed_properties.items():
+        lines = [line for line in lines if not line.startswith(key + "=")]
+        encoded = (
+            value
+            if native_bedrock
+            else value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+        )
+        lines.append(key + "=" + encoded)
+    properties.write_text("\n".join(lines) + "\n")
     for current, dirs, files in os.walk(path, followlinks=False):
         for name in [*dirs, *files]:
             p = Path(current) / name
@@ -241,27 +350,34 @@ else:
                 raise SystemExit("invalid resource setting")
         elif type(val) is not bool:
             raise SystemExit("invalid boolean setting")
-    properties = path / "server.properties"
+    properties = safe_target("server.properties")
     if properties.is_symlink() or not properties.is_file():
         raise SystemExit("invalid properties file")
-    lines = properties.read_text().splitlines()
+    lines = bounded_text(properties, 64 * 1024).splitlines()
     for key, val in settings.items():
         # Modern Minecraft stores PvP as minecraft:pvp, applied by the worker after startup.
-        if key == "pvp":
+        if key == "pvp" and modern_pvp:
             continue
+        if native_bedrock:
+            key = {
+                "motd": "server-name",
+                "white-list": "allow-list",
+                "simulation-distance": "tick-distance",
+            }.get(key, key)
         lines = [line for line in lines if not line.startswith(key + "=")]
         text = str(val).lower() if isinstance(val, bool) else str(val)
-        text = text.replace("\\", "\\\\")
-        encoded = ""
-        for char in text:
-            if ord(char) < 128:
-                encoded += char
-            else:
-                units = char.encode("utf-16-be")
-                encoded += "".join(
-                    "\\u" + units[index : index + 2].hex()
-                    for index in range(0, len(units), 2)
-                )
+        encoded = text
+        if not native_bedrock:
+            encoded = ""
+            for char in text.replace("\\", "\\\\"):
+                if ord(char) < 128:
+                    encoded += char
+                else:
+                    units = char.encode("utf-16-be")
+                    encoded += "".join(
+                        "\\u" + units[index : index + 2].hex()
+                        for index in range(0, len(units), 2)
+                    )
         lines.append(key + "=" + encoded)
     temporary = path / (".phirmy-properties-" + uuid.uuid4().hex)
     try:

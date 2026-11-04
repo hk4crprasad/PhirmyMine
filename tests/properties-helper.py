@@ -14,6 +14,8 @@ if os.geteuid() != 0:
 helper = Path(sys.argv[1]).resolve(strict=True)
 fixture = Path("/srv/phirmy-worlds") / str(uuid.uuid4())
 fixture.mkdir(mode=0o700)
+outside = Path("/var/lib/phirmy") / ("helper-boundary-" + fixture.name)
+outside.mkdir(mode=0o700)
 properties = fixture / "server.properties"
 original = "server-port=25576\nonline-mode=true\nenable-rcon=false\nmotd=Original\ndifficulty=easy\nmax-players=6\n"
 properties.write_text(original)
@@ -81,9 +83,36 @@ try:
     properties.symlink_to("/etc/hostname")
     assert invoke("properties", "0").returncode != 0
     assert invoke("settings", json.dumps({"motd": "bad"})).returncode != 0
+    assert invoke("prepare", "19143").returncode != 0
+    properties.unlink()
+    properties.write_text("motd=" + "x" * (64 * 1024))
+    assert invoke("properties", "0").returncode != 0
+    properties.write_text(original)
+    plugins = fixture / "plugins"
+    shutil.rmtree(plugins, ignore_errors=True)
+    plugins.symlink_to(outside)
+    assert invoke("prepare", "19143").returncode != 0
+    assert not list(
+        outside.iterdir()
+    ), "Prepare followed a tenant-controlled parent symlink"
+    plugins.unlink()
+    managed = fixture / ".phirmy"
+    managed.mkdir()
+    (managed / "runtime.json").write_text(json.dumps({"software": "bedrock"}))
+    native = invoke("settings", json.dumps({"motd": "Phirmy ☕ 😀 literal \\u0061"}))
+    assert native.returncode == 0, native.stderr
+    assert json.loads(native.stdout)["motd"] == "Phirmy ☕ 😀 literal \\u0061"
+    (fixture / "logs/latest.log").unlink()
+    prepared = invoke("prepare", "19143")
+    assert prepared.returncode == 0, prepared.stderr
+    assert json.loads(prepared.stdout)["motd"] == "Phirmy ☕ 😀 literal \\u0061"
+    assert "server-udp-ports=4.240.114.186:19143:19143" in properties.read_text()
+    (managed / "runtime.json").write_text(" " * (128 * 1024 + 1))
+    assert invoke("properties", "0").returncode != 0
     print(
         "Properties helper passed: readback, Unicode/literal escapes, bounds, protected keys, PvP routing, and symlink rejection."
     )
 finally:
     # This path is generated above and cannot name an existing tenant volume.
     shutil.rmtree(fixture)
+    shutil.rmtree(outside)

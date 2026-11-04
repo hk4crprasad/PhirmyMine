@@ -1,6 +1,6 @@
 # Actual deployment status
 
-Updated 2026-11-03 (Asia/Kolkata). This records observed results, not a general production-readiness claim.
+Updated 2026-11-04 (Asia/Kolkata). This records observed results, not a general production-readiness claim. The latest customization results are at the end; earlier release entries are historical.
 
 ## Live and verified
 
@@ -45,3 +45,25 @@ Final public smoke check: status returned `maintenance=false`, `slots=1`; API re
 - Expanded the offline server-properties editor with actual-file readback, protected resource bounds, atomic writes, Unicode roundtrip and software/edition metadata. PvP is applied as the modern minecraft:pvp world rule after startup.
 - All 13 API/SQL integration tests passed. The separate authenticated SSE/Redis resume probe and root properties/log helper tests passed. Mocked-API browser QA passed for progress, console replay, property submission, existing values and 390-pixel mobile overflow.
 - Browser verification used the owner's existing signed-in dashboard. Its server was preserved; no test start, stop, delete or settings change was performed on the owner's world by this fix.
+
+## Customization expansion in progress: 2026-11-04
+
+Provider catalogs, per-server runtime metadata, content dependency planning, protected artifact jobs, checkpoints, modpack planning, software/content/configuration pages and new boundary tests are deployed in candidate `20261104-catalog8`. Normal invitation-only hosting is open with one slot; public catalog mutations remain gated pending the final modpack check. CurseForge remains disabled at the owner's explicit request. Hangar, Spiget and Spigot BuildTools are not implemented adapters in this release; no unsupported-download fallback is advertised.
+
+The real-worker disposable suite passed at 04:43 UTC, including startup readiness, actual 2,304-MiB/PID limits, graceful stop, full-volume checkpoint restore and deletion. It used only its own temporary identity/world, with mail suppressed.
+
+| Runtime        | Representative version/build | Additional evidence                                              |
+| -------------- | ---------------------------- | ---------------------------------------------------------------- |
+| Vanilla        | 1.21.1                       | Java status readiness                                            |
+| Paper          | 1.21.1 / 133                 | LuckPerms install, configuration read/save, disable/enable       |
+| Purpur         | 1.21.1 / 2329                | Readiness across a worker restart                                |
+| Fabric         | 1.21.1 / 0.20.1              | Lithium install and startup                                      |
+| Forge          | 1.20.1 / 47.4.28             | Real installer and startup inside the limited container          |
+| NeoForge       | 1.21.1 / 21.1.265            | Real installer and startup inside the limited container          |
+| Native Bedrock | 1.26.61.1                    | Official binary, NetherNet signaling, fresh console player count |
+
+Read-only live contracts passed for all seven providers and Modrinth search/releases/dependency planning. A real YUNG's Better Dungeons plan resolved Cloth Config, Fabric API and YUNG's API with pinned versions/hashes; this is planning evidence, not a modded client test. The official Bedrock CDN needed a standard browser user agent; no mirror was substituted. Native Bedrock now follows the bundled vendor guide for assigned TCP/UDP mapping and uses fresh timestamped console `list` replies, excluding stale replay and unknown queries from zero-player assumptions.
+
+All 23 isolated API/catalog tests and five artifact boundary tests passed on the candidate, together with the root properties helper checks. Full production build, shell/Python syntax and mocked browser tests passed. Browser tests cover exact software/version controls, dependency preview/install, configuration save and 390-pixel mobile overflow. Pre-change Restic jobs now use an explicit cache directory because transient units do not have a home directory. Unknown Docker errors block mutation; recognized absent-container responses accept both installed CLI casing formats.
+
+The follow-up run is testing native Bedrock with the final public UDP mapping, a real 19-server-file Adrenaline Modrinth pack, and restoration of pack files/content records. No new real Java, native Bedrock or modded client join, long load test, or second-slot approval is implied by these readiness checks.

@@ -19,7 +19,7 @@ export async function admit(availableOverride?: number) {
     const inProgress =
       (
         await rows(
-          "SELECT id FROM operations WHERE status='dispatched' AND kind IN ('provision','start','restore') LIMIT 1",
+          "SELECT id FROM operations WHERE status='dispatched' AND kind IN ('provision','start','restore','software','addon','config','rollback') LIMIT 1",
           [],
           c,
         )

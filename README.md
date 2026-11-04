@@ -1,6 +1,6 @@
 # Phirmy Mine
 
-An invite-only Minecraft hosting beta for the Phirmy free hosting platform. Google-authenticated users manage small Java/Bedrock crossplay servers through a custom dashboard. Pterodactyl and Wings provide execution; a durable scheduler controls admission.
+An invite-only Minecraft hosting beta for the Phirmy free hosting platform. Google-authenticated users manage small Java, Bedrock and crossplay servers through a custom dashboard. Pterodactyl and Wings provide execution; a durable scheduler controls admission. The software/content expansion includes provider-resolved versions, Modrinth content, configuration editing and recovery checkpoints; check STATUS for the active validation gate.
 
 ## Deployment
 
@@ -13,7 +13,7 @@ An invite-only Minecraft hosting beta for the Phirmy free hosting platform. Goog
 | node1.phirmy.com | Restricted Wings reverse proxy  |
 | mc.phirmy.com    | Java and Bedrock game endpoint  |
 
-Read [architecture](docs/ARCHITECTURE.md), [deployment](docs/DEPLOYMENT.md), [implementation plan](docs/PLAN.md), and [current status](docs/STATUS.md), and [operations/recovery](docs/OPERATIONS.md). Agent instructions are in [AGENTS.md](AGENTS.md).
+Read [architecture](docs/ARCHITECTURE.md), [deployment](docs/DEPLOYMENT.md), [software and customization](docs/CUSTOMIZATION.md), [implementation plan](docs/PLAN.md), [current status](docs/STATUS.md), and [operations/recovery](docs/OPERATIONS.md). Agent instructions are in [AGENTS.md](AGENTS.md).
 
 ## Private data
 
