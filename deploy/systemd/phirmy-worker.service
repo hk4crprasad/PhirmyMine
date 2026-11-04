@@ -1,0 +1,24 @@
+[Unit]
+Description=Phirmy Mine lifecycle worker
+After=network-online.target mariadb.service redis-server.service wings.service phirmy-firewall.service
+Requires=mariadb.service redis-server.service wings.service phirmy-firewall.service
+PartOf=wings.service
+RequiresMountsFor=/srv/phirmy-worlds
+
+[Service]
+User=phirmy-worker
+Group=phirmy-worker
+WorkingDirectory=/opt/phirmy
+RuntimeDirectory=phirmy-worker
+ExecStart=/usr/bin/flock -n /run/phirmy-worker/leader.lock /usr/local/bin/node --env-file=/etc/phirmy/worker.env --import tsx server/worker.ts
+Restart=always
+RestartSec=5
+MemoryMax=256M
+CPUQuota=60%
+# The fixed quota helper uses sudo; NoNewPrivileges would prevent that elevation.
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

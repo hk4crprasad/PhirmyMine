@@ -1,0 +1,14 @@
+[Unit]
+Description=Phirmy game network isolation
+After=docker.service phirmy-network.service
+Requires=docker.service phirmy-network.service
+Before=wings.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/phirmy-firewall
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

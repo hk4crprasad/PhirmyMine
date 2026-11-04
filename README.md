@@ -1,0 +1,26 @@
+# Phirmy Mine
+
+An invite-only Minecraft hosting beta for the Phirmy free hosting platform. Google-authenticated users manage small Java/Bedrock crossplay servers through a custom dashboard. Pterodactyl and Wings provide execution; a durable scheduler controls admission.
+
+## Deployment
+
+| Host             | Role                            |
+| ---------------- | ------------------------------- |
+| mine.phirmy.com  | Public landing page             |
+| appc.phirmy.com  | User dashboard                  |
+| apic.phirmy.com  | Authentication and platform API |
+| panel.phirmy.com | Restricted Panel administration |
+| node1.phirmy.com | Restricted Wings reverse proxy  |
+| mc.phirmy.com    | Java and Bedrock game endpoint  |
+
+Read [architecture](docs/ARCHITECTURE.md), [deployment](docs/DEPLOYMENT.md), [implementation plan](docs/PLAN.md), and [current status](docs/STATUS.md), and [operations/recovery](docs/OPERATIONS.md). Agent instructions are in [AGENTS.md](AGENTS.md).
+
+## Private data
+
+`.private/deployment.env` contains deployment inputs and is ignored by Git. The original VPS backup and its private decryption key are under `.private/backups/2026-11-03/`; restrict access to this checkout. Do not share the private directory or upload it as source code.
+
+The original applications have been backed up, downloaded, restored in a test PostgreSQL instance, and removed from the VPS. No old service is needed by this platform.
+
+## Capacity
+
+Twelve stored servers, one per invited account. At most two admitted workloads, each with a 2,304 MiB cgroup limit, 1,536 MiB heap, one vCPU, six players, and two GiB disk quota. Installations count against capacity. Only one slot is enabled until representative load tests pass. The platform is free to players; Azure resources are paid by the operator.

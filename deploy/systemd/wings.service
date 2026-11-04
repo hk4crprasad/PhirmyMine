@@ -1,0 +1,19 @@
+[Unit]
+Description=Phirmy Pterodactyl Wings
+After=docker.service network-online.target phirmy-firewall.service
+Requires=docker.service phirmy-network.service phirmy-firewall.service
+PartOf=docker.service
+RequiresMountsFor=/srv/phirmy-worlds
+ConditionPathIsMountPoint=/srv/phirmy-worlds
+
+[Service]
+User=root
+WorkingDirectory=/etc/pterodactyl
+ExecStart=/usr/local/bin/wings
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

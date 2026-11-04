@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Off the map · Phirmy Mine</title>
+    <link rel="icon" href="/brand/phirmy-symbol.png" />
+    <style>
+      @font-face {
+        font-family: Manrope;
+        src: url('/fonts/manrope.woff2') format('woff2');
+        font-weight: 100 900;
+        font-display: swap;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f6f7fb;
+        color: #12151f;
+        font-family: Manrope, Arial, sans-serif;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+      }
+      header,
+      footer {
+        padding: 28px 7vw;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      header img {
+        width: 155px;
+        height: auto;
+      }
+      a {
+        color: #5146b5;
+        text-decoration: none;
+      }
+      main {
+        flex: 1;
+        max-width: 920px;
+        width: 100%;
+        margin: auto;
+        padding: 55px 24px 80px;
+        text-align: center;
+      }
+      .coordinates {
+        font: 10px monospace;
+        letter-spacing: 3px;
+        color: #939ab2;
+      }
+      .number {
+        font-size: clamp(110px, 24vw, 210px);
+        font-weight: 750;
+        letter-spacing: -0.08em;
+        line-height: 1.1;
+        color: #d9d4fa;
+        margin: 20px 0 0;
+        position: relative;
+      }
+      .number span {
+        color: #5146b5;
+      }
+      h1 {
+        font-size: clamp(32px, 5vw, 50px);
+        letter-spacing: -0.05em;
+        margin: 15px 0;
+      }
+      p {
+        font-size: 14px;
+        line-height: 1.8;
+        color: #626d84;
+        max-width: 420px;
+        margin: 0 auto 30px;
+      }
+      .button {
+        display: inline-block;
+        padding: 15px 23px;
+        background: #5146b5;
+        color: white;
+        border-radius: 4px;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .secondary {
+        display: inline-block;
+        font-size: 13px;
+        padding: 15px 23px;
+      }
+      footer {
+        border-top: 1px solid #e1e3ee;
+        font-size: 10px;
+        color: #7b849b;
+      }
+      a:focus-visible {
+        outline: 3px solid #afa8ff;
+        outline-offset: 5px;
+      }
+      @media (max-width: 500px) {
+        header,
+        footer {
+          padding: 22px;
+        }
+        footer span {
+          max-width: 180px;
+        }
+        .secondary {
+          display: block;
+          margin-top: 10px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <a href="https://mine.phirmy.com"><img src="/brand/phirmy-dark.png" alt="Phirmy" /></a
+      ><a href="https://appc.phirmy.com" style="font-size: 12px">Your dashboard</a>
+    </header>
+    <main>
+      <div class="coordinates">X ??? &nbsp; Y 404 &nbsp; Z ???</div>
+      <div class="number" aria-hidden="true">4<span>0</span>4</div>
+      <h1>A little off the map.</h1>
+      <p>
+        This chunk hasn’t generated. The page may have moved, or the address might have taken a
+        wrong turn.
+      </p>
+      <a class="button" href="https://mine.phirmy.com">Back to solid ground</a
+      ><a class="secondary" href="https://appc.phirmy.com">Find your world</a>
+    </main>
+    <footer>
+      <span>Phirmy Mine · A world of your own.</span
+      ><a href="mailto:support@phirmy.com">Ask for directions</a>
+    </footer>
+  </body>
+</html>

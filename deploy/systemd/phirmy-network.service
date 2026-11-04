@@ -1,0 +1,14 @@
+[Unit]
+Description=Phirmy managed IPv4 bridge
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+Before=phirmy-firewall.service wings.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/phirmy-network
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

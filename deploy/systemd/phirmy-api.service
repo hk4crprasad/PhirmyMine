@@ -1,0 +1,23 @@
+[Unit]
+Description=Phirmy Mine API
+After=network-online.target mariadb.service redis-server.service
+Requires=mariadb.service redis-server.service
+
+[Service]
+User=phirmy-api
+Group=phirmy-api
+WorkingDirectory=/opt/phirmy
+ExecStart=/usr/local/bin/node --env-file=/etc/phirmy/api.env --import tsx server/main.ts
+Restart=always
+RestartSec=5
+MemoryMax=256M
+CPUQuota=60%
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

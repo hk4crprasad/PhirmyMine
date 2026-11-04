@@ -1,0 +1,16 @@
+[Unit]
+Description=Phirmy coordinated encrypted Azure Blob backup
+After=network-online.target mariadb.service wings.service
+Requires=mariadb.service wings.service
+RequiresMountsFor=/srv/phirmy-worlds
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/flock -n /run/phirmy-backup.lock /usr/local/sbin/phirmy-backup
+MemoryMax=384M
+CPUQuota=75%
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=30min

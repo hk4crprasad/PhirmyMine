@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly Phirmy backups at 03:30 India time
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 Asia/Kolkata
+Persistent=true
+RandomizedDelaySec=0
+Unit=phirmy-backup.service
+
+[Install]
+WantedBy=timers.target

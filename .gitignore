@@ -1,0 +1,19 @@
+.private/
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+coverage/
+*.log
+*.pem
+*.key
+*.dump
+*.cms
+*.tar.gz
+
+__pycache__/
+*.pyc
+
+# User-provided browser screenshots are reference material, not public assets.
+mc/

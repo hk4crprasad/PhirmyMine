@@ -1,0 +1,8 @@
+.private/
+node_modules/
+dist/
+pnpm-lock.yaml
+brand/
+public/brand/
+public/fonts/
+**/__pycache__/
