@@ -1,3 +1,4 @@
+import type { ContentSort, ContentCategory } from './filters.ts';
 import { CatalogError } from './http.ts';
 import { upstream, component, approvedUrl, type Artifact } from './http.ts';
 import { contentLoader, supportsPlugins, type Runtime } from './software.ts';
@@ -33,7 +34,12 @@ function loaders(runtime: Runtime) {
     ? ['paper', 'spigot', 'bukkit', 'purpur']
     : [contentLoader(runtime)];
 }
-export async function searchContent(runtime: Runtime, query: string, offset = 0) {
+export async function searchContent(
+  runtime: Runtime,
+  query: string,
+  offset = 0,
+  filters: { sort?: ContentSort; category?: ContentCategory; limit?: number } = {},
+) {
   if (['vanilla', 'bedrock'].includes(runtime.software))
     return {
       hits: [],
@@ -48,12 +54,13 @@ export async function searchContent(runtime: Runtime, query: string, offset = 0)
     ['versions:' + runtime.version],
     ['server_side:required', 'server_side:optional'],
   ];
+  if (filters.category) facets.push(['categories:' + filters.category]);
   const params = new URLSearchParams({
     query,
     facets: JSON.stringify(facets),
-    limit: '20',
+    limit: String(filters.limit ?? 20),
     offset: String(offset),
-    index: 'relevance',
+    index: filters.sort ?? 'relevance',
   });
   const result = await upstream(api + '/search?' + params.toString(), 'json', 60000);
   return {

@@ -10,6 +10,7 @@ Build and deploy the invite-only beta of a public free Minecraft hosting service
 - SSH key location is provided by the user; never copy its contents into this repository.
 - `mine.phirmy.com`: landing; `appc.phirmy.com`: dashboard; `apic.phirmy.com`: API; `panel.phirmy.com`: Panel; `node1.phirmy.com`: Wings; `mc.phirmy.com`: game traffic.
 - The apex, `app.phirmy.com`, and `api.phirmy.com` are reserved and must not be modified.
+- New server creation requires the user's chosen `<name>.mc.phirmy.com` label. Reserve it atomically; reject unavailable names without silently substituting a suffix. Never advertise bare `mc.phirmy.com` as a tenant address or pending-DNS fallback. Preserve existing chosen names.
 - Administrator Google email: `haraprasadhota1@gmail.com`; certificate/support contact: `support@phirmy.com`.
 - Azure backup account `cynerza`, container `mine-bro`. Credentials live only in ignored `.private/` files.
 

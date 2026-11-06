@@ -57,7 +57,7 @@ staging.mkdir(exist_ok=True, mode=0o700)
 try:
     for attempt in range(120):
         busy = sql(
-            "SELECT COUNT(*) FROM operations WHERE status='dispatched' AND kind IN ('provision','start','settings','backup','restore','delete','software','addon','config','rollback');"
+            "SELECT COUNT(*) FROM operations WHERE status='dispatched' AND kind IN ('provision','start','restart','settings','backup','restore','delete','software','addon','config','rollback','manage');"
         )
         engine_busy = sql(
             "SELECT COUNT(*) FROM panel.servers WHERE status IN ('installing','restoring_backup');"

@@ -23,6 +23,19 @@ release = Path("/opt/phirmy-releases") / release_id
 release.mkdir(parents=True, exist_ok=False)
 with tarfile.open(archive) as tar:
     tar.extractall(release, filter="data")
+# Reuse the previous immutable dependency cache only when both manifests match.
+# This keeps code-only releases small on an unreliable deployment connection.
+if not (release / "node_modules").exists():
+    dependencies = Path("/opt/phirmy").resolve()
+    for manifest in ("package.json", "pnpm-lock.yaml"):
+        if (release / manifest).read_bytes() != (dependencies / manifest).read_bytes():
+            raise SystemExit("Dependency cache does not match the release lockfile")
+    shutil.copytree(
+        dependencies / "node_modules",
+        release / "node_modules",
+        symlinks=True,
+        copy_function=shutil.copy2,
+    )
 for expected in [
     "dist/index.html",
     "server/main.ts",
@@ -83,6 +96,7 @@ for source, target in [
     ("edge-trust.py", "phirmy-edge-trust"),
     ("world-helper.py", "phirmy-world"),
     ("artifacts.py", "phirmy-artifacts"),
+    ("management.py", "phirmy-management"),
     ("firewall.sh", "phirmy-firewall"),
     ("backup.py", "phirmy-backup"),
 ]:
@@ -115,6 +129,7 @@ subprocess.run(
     check=True,
 )
 subprocess.run(["systemctl", "restart", "phirmy-api", "phirmy-worker"], check=True)
+subprocess.run(["python3", str(release / "deploy/scripts/live-proxy.py")], check=True)
 subprocess.run(["nginx", "-t"], check=True)
 subprocess.run(["systemctl", "reload", "nginx"], check=True)
 Path("/etc/phirmy/release.json").write_text(

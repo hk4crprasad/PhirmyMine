@@ -4,16 +4,19 @@ An invite-only Minecraft hosting beta for the Phirmy free hosting platform. Goog
 
 ## Deployment
 
-| Host             | Role                            |
-| ---------------- | ------------------------------- |
-| mine.phirmy.com  | Public landing page             |
-| appc.phirmy.com  | User dashboard                  |
-| apic.phirmy.com  | Authentication and platform API |
-| panel.phirmy.com | Restricted Panel administration |
-| node1.phirmy.com | Restricted Wings reverse proxy  |
-| mc.phirmy.com    | Java and Bedrock game endpoint  |
+| Host                   | Role                                       |
+| ---------------------- | ------------------------------------------ |
+| mine.phirmy.com        | Public landing page                        |
+| appc.phirmy.com        | User dashboard                             |
+| apic.phirmy.com        | Authentication and platform API            |
+| panel.phirmy.com       | Restricted Panel administration            |
+| node1.phirmy.com       | Restricted Wings reverse proxy             |
+| `<name>.mc.phirmy.com` | User-chosen Minecraft server address       |
+| mc.phirmy.com          | Shared DNS target used by Java SRV records |
 
-Read [architecture](docs/ARCHITECTURE.md), [deployment](docs/DEPLOYMENT.md), [software and customization](docs/CUSTOMIZATION.md), [implementation plan](docs/PLAN.md), [current status](docs/STATUS.md), and [operations/recovery](docs/OPERATIONS.md). Agent instructions are in [AGENTS.md](AGENTS.md).
+Read [architecture](docs/ARCHITECTURE.md), [deployment](docs/DEPLOYMENT.md), [software and customization](docs/CUSTOMIZATION.md), [Aternos feature map](docs/ATERNOS-FEATURE-MAP.md), [implementation plan](docs/PLAN.md), [current status](docs/STATUS.md), and [operations/recovery](docs/OPERATIONS.md). Agent instructions are in [AGENTS.md](AGENTS.md).
+
+New users must choose an available address before creating a server. The chosen label is reserved atomically with the server and DNS is configured automatically. Pending addresses show setup progress; the dashboard never falls back to the shared hostname.
 
 ## Private data
 

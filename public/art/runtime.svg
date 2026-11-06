@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="vanilla" viewBox="0 0 80 80">
+    <path fill="#acd981" d="M40 9 71 26 40 43 9 26Z" />
+    <path fill="#8e654f" d="M9 26 40 43v29L9 55Z" />
+    <path fill="#6d483f" d="M40 43 71 26v29L40 72Z" />
+    <path fill="#72a656" d="M9 26 40 43v10L9 36Z" />
+    <path fill="#507a46" d="M40 43 71 26v10L40 53Z" />
+    <path fill="#bee99a" d="m24 23 12 6 10-5-12-6zM43 31l9 5 10-6-9-5z" />
+    <path fill="#ba8468" d="m15 43 9 5v7l-9-5zm13 14 7 4v5l-7-4z" />
+    <path fill="#9b6553" d="m52 53 10-5v8l-10 5z" />
+  </symbol>
+  <symbol id="crossplay" viewBox="0 0 80 80">
+    <path fill="#ad9aff" d="m24 12 17 9-17 10-17-10z" />
+    <path fill="#7560ca" d="m7 21 17 10v19L7 40z" />
+    <path fill="#5342a0" d="m24 31 17-10v19L24 50z" />
+    <path fill="#9fe4d5" d="m57 35 17 10-17 10-17-10z" />
+    <path fill="#549e95" d="m40 45 17 10v18L40 63z" />
+    <path fill="#377268" d="m57 55 17-10v18L57 73z" />
+    <path
+      d="M43 19h13v12M36 63H23V51"
+      fill="none"
+      stroke="#e5dfff"
+      stroke-width="3"
+      stroke-linecap="round"
+    />
+  </symbol>
+  <symbol id="paper" viewBox="0 0 80 80">
+    <path fill="#8b71ec" d="m12 33 43-22 16 31-44 25z" />
+    <path fill="#b8a8fc" d="m10 30 44-20 13 33-44 21z" />
+    <path fill="#fbf8ff" d="m12 37 54-23-16 53-13-16-11 8 3-13z" />
+    <path fill="#cdc1ed" d="m29 46 37-32-29 37-11 8z" />
+  </symbol>
+  <symbol id="purpur" viewBox="0 0 80 80">
+    <path fill="#e0b9ff" d="M40 8 70 25 40 42 10 25Z" />
+    <path fill="#ad75d7" d="M10 25 40 42v29L10 54Z" />
+    <path fill="#8253b3" d="M40 42 70 25v29L40 71Z" />
+    <path
+      d="m25 17 30 17M55 17 25 34m0 0v29m30-29v29M10 39l30 17 30-17"
+      fill="none"
+      stroke="#6e4894"
+      stroke-opacity=".55"
+      stroke-width="2"
+    />
+  </symbol>
+  <symbol id="fabric" viewBox="0 0 80 80">
+    <path d="m12 34 38-22 20 13-38 23z" fill="#f6deb2" />
+    <path d="m12 34 20 14v16L12 51z" fill="#bd906d" />
+    <path d="m32 48 38-23v17L32 64z" fill="#ddba8a" />
+    <path d="m17 50 18 12 30-18-2 9-29 18-18-12z" fill="#a77cbb" />
+    <path
+      d="m22 30 20 13m-11-19 20 13m-10-19 20 13"
+      fill="none"
+      stroke="#e3bb91"
+      stroke-width="2"
+    />
+    <path
+      d="M17 45q-9 13 2 20"
+      fill="none"
+      stroke="#efd3ae"
+      stroke-width="3"
+      stroke-linecap="round"
+    />
+  </symbol>
+  <symbol id="forge" viewBox="0 0 80 80">
+    <path fill="#a5afc7" d="m9 23 41-10 22 5-14 13-13 5 3 10 14 4 1 10-38 9-12-8 1-7 13-7 1-10z" />
+    <path fill="#626e88" d="m9 23 19 14 17-1 3 10 14 4-39 9-10-5 14-7 1-10z" />
+    <path fill="#465571" d="m13 54 12 7 38-11v10l-38 9-12-8z" />
+    <path fill="#ffbc7d" d="m49 8 4-5 4 5-4 5zM68 34l3-4 4 4-4 4z" />
+  </symbol>
+  <symbol id="neoforge" viewBox="0 0 80 80">
+    <path fill="#edb084" d="m13 23 16 4 11-9 11 9 16-4-4 31-23 15-23-15z" />
+    <path fill="#f6cf9e" d="m17 30 12 8 11-9 11 9 12-8-5 21-18 13-18-13z" />
+    <path fill="#905580" d="M24 42h8v6h-8zm24 0h8v6h-8zM35 54h10l-5 5z" />
+    <path
+      d="m15 17 3-8 7 7m30 0 7-7 3 8"
+      fill="none"
+      stroke="#bf9afb"
+      stroke-width="3"
+      stroke-linecap="round"
+    />
+  </symbol>
+  <symbol id="bedrock" viewBox="0 0 80 80">
+    <path fill="#a8a8b7" d="M40 8 72 26 40 44 8 26Z" />
+    <path fill="#71717f" d="M8 26 40 44v28L8 54Z" />
+    <path fill="#545462" d="M40 44 72 26v28L40 72Z" />
+    <path fill="#c6c4d1" d="m22 25 8-5 12 7-8 5zm21-7 8-4 10 6-8 4zm3 15 10-5 9 5-10 5z" />
+    <path
+      fill="#9391a1"
+      d="m13 35 10 6v7l-10-6zm11 16 11 6v8l-11-6zm20-5 11-6v7l-11 6zm14 4 9-5v8l-9 5z"
+    />
+  </symbol>
+</svg>

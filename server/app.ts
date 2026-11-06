@@ -11,9 +11,15 @@ import { queueEmail } from './notifications.ts';
 import { Readable } from 'node:stream';
 import { consoleLines, consoleState } from './events.ts';
 import { settingsSchema, settingsDefaults, software } from './settings.ts';
+import { advancedProperties, supportsAdvancedProperty } from './property-fields.ts';
 import { z, ZodError } from 'zod';
 import { config } from './config.ts';
+import { authorizedServer, serverPermissions } from './access.ts';
+import { addressSlug, publicAddress, registerAddresses } from './addresses.ts';
+import { registerLive, acquireLive, cursorPattern } from './live.ts';
+import { registerManagement } from './management.ts';
 import { registerCatalog, runtimeOf } from './catalog/routes.ts';
+import { defaultRuntime, resolveRuntime, softwareIds } from './catalog/software.ts';
 import { db, rows, exec, transaction } from './db.ts';
 
 export const hash = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -38,7 +44,6 @@ declare module 'fastify' {
 function fail(status: number, message: string): never {
   throw Object.assign(new Error(message), { statusCode: status });
 }
-const streams = new Map<string, number>();
 export function makeApp({ testing = false } = {}) {
   const app = Fastify({
     logger: !testing,
@@ -52,7 +57,7 @@ export function makeApp({ testing = false } = {}) {
   app.register(cors, {
     origin: config.dashboard,
     credentials: true,
-    allowedHeaders: ['content-type', 'x-csrf-token', 'idempotency-key'],
+    allowedHeaders: ['content-type', 'x-csrf-token', 'idempotency-key', 'last-event-id'],
   });
   app.register(helmet, { contentSecurityPolicy: false });
   let redis: Redis | undefined;
@@ -130,38 +135,40 @@ export function makeApp({ testing = false } = {}) {
   }
   async function owned(req: FastifyRequest) {
     const u = user(req);
-    const id = z
-      .string()
-      .uuid()
-      .parse((req.params as any).id);
-    const result = await rows(
-      'SELECT * FROM servers WHERE id=? AND owner_id=? AND deleted_at IS NULL',
-      [id, u.id],
-    );
-    if (!result[0]) fail(404, 'Server not found');
-    return result[0];
+    return authorizedServer(req, u.id);
   }
   async function visible(s: any) {
     const [operation] = await rows(
-      "SELECT id,kind,status,phase,progress,created_at,dispatched_at FROM operations WHERE server_id=? AND status IN ('pending','dispatched') ORDER BY created_at LIMIT 1",
+      "SELECT id,kind,status,phase,progress,created_at,dispatched_at,payload FROM operations WHERE server_id=? AND status IN ('pending','dispatched') ORDER BY created_at LIMIT 1",
       [s.id],
     );
-    const [position] = await rows(
-      'SELECT COUNT(*) AS position FROM queue_entries q JOIN queue_entries me ON me.server_id=? WHERE q.created_at<me.created_at OR (q.created_at=me.created_at AND q.server_id<=me.server_id)',
-      [s.id],
-    );
+    const [position] =
+      operation?.status === 'pending'
+        ? await rows(
+            "SELECT COUNT(*) AS position FROM queue_entries q JOIN operations o ON o.id=q.operation_id JOIN queue_entries me ON me.operation_id=? WHERE (o.kind='provision')=? AND (q.created_at<me.created_at OR (q.created_at=me.created_at AND q.server_id<=me.server_id))",
+            [operation.id, operation.kind === 'provision'],
+          )
+        : [];
+    const address = await publicAddress(s.id);
+    const { payload, ...publicOperation } = operation || {};
+    const target = (typeof payload === 'string' ? JSON.parse(payload) : payload)?.runtime;
     return {
       id: s.id,
+      address,
+      permissions: s.permissions || [],
+      isOwner: s.isOwner ?? true,
       name: s.name,
       state: s.state,
       desired: s.desired,
-      javaAddress: 'mc.phirmy.com:' + s.java_port,
-      bedrockHost: 'mc.phirmy.com',
+      javaAddress: address?.state === 'ready' ? address.hostname : null,
+      bedrockHost: address?.state === 'ready' ? address.hostname : null,
       bedrockPort: s.bedrock_port,
       players: s.players,
       memoryBytes: Number(s.memory_bytes),
       memoryLimitMiB: s.memory_mb,
+      cpuLimitPercent: s.cpu,
       diskLimitMiB: s.disk_mb,
+      startedAt: s.state === 'running' ? s.started_at : null,
       error: s.last_error,
       settings: {
         ...settingsDefaults,
@@ -185,8 +192,10 @@ export function makeApp({ testing = false } = {}) {
         version: runtimeOf(s).version,
         build: runtimeOf(s).build,
         edition: runtimeOf(s).edition,
+        modernPvp: runtimeOf(s).modernPvp,
       },
-      operation: operation || null,
+      operation: operation ? publicOperation : null,
+      targetSoftware: target ? { name: target.label, version: target.version } : null,
       queuePosition: Number(position?.position) || null,
     };
   }
@@ -197,7 +206,10 @@ export function makeApp({ testing = false } = {}) {
       action,
     ]);
   }
+  registerLive(app, visible);
   registerCatalog(app, { owned, user, audit, testing });
+  registerAddresses(app, { owned, user, audit, testing });
+  registerManagement(app, { owned, user, audit, testing });
   app.get('/health/live', async () => ({ ok: true }));
   app.get('/health/ready', async () => {
     await rows('SELECT 1');
@@ -365,14 +377,28 @@ export function makeApp({ testing = false } = {}) {
   app.get('/v1/servers', async (req) => {
     const u = user(req);
     const result = await rows(
-      'SELECT s.*, (SELECT COUNT(*) FROM queue_entries q WHERE q.created_at <= (SELECT created_at FROM queue_entries WHERE server_id=s.id)) AS queue_position FROM servers s WHERE owner_id=? AND deleted_at IS NULL',
-      [u.id],
+      'SELECT s.* FROM servers s JOIN users owner ON owner.id=s.owner_id LEFT JOIN server_access a ON a.server_id=s.id AND a.user_id=? WHERE (s.owner_id=? OR a.user_id IS NOT NULL) AND s.deleted_at IS NULL AND owner.suspended=FALSE ORDER BY (s.owner_id=?) DESC,s.created_at',
+      [u.id, u.id, u.id],
     );
     return {
-      servers: await Promise.all(result.map(visible)),
+      servers: await Promise.all(
+        result.map(async (s) =>
+          visible({
+            ...s,
+            permissions: await serverPermissions(s, u.id),
+            isOwner: s.owner_id === u.id,
+          }),
+        ),
+      ),
     };
   });
   app.get('/v1/servers/:id', async (req) => visible(await owned(req)));
+  app.get('/v1/addresses/availability', async (req) => {
+    user(req);
+    const slug = addressSlug(z.object({ slug: z.string() }).parse(req.query).slug);
+    const [entry] = await rows('SELECT slug FROM server_addresses WHERE slug=?', [slug]);
+    return { slug, hostname: slug + '.mc.phirmy.com', available: !entry };
+  });
   app.post('/v1/servers', async (req, reply) => {
     const u = user(req),
       body = z
@@ -384,9 +410,36 @@ export function makeApp({ testing = false } = {}) {
             .max(40)
             .regex(/^[\p{L}\p{N} _-]+$/u),
           acceptEula: z.literal(true),
+          addressSlug: z.string(),
+          software: z
+            .object({
+              id: z.enum(softwareIds),
+              version: z.string().max(100),
+              build: z.string().max(100),
+            })
+            .strict()
+            .optional(),
         })
         .strict()
         .parse(req.body);
+    const slug = addressSlug(body.addressSlug);
+    const selection = body.software;
+    if (
+      selection?.id === 'crossplay' &&
+      (selection.version !== defaultRuntime.version || selection.build !== defaultRuntime.build)
+    )
+      fail(400, 'Choose the current managed crossplay build');
+    if (
+      selection &&
+      selection.id !== 'crossplay' &&
+      !testing &&
+      process.env.CATALOG_VERIFIED !== 'true'
+    )
+      fail(503, 'Software installation is temporarily unavailable');
+    const runtime =
+      selection && selection.id !== 'crossplay'
+        ? await resolveRuntime(selection.id, selection.version, selection.build)
+        : undefined;
     const id = await transaction(async (c) => {
       const [node] = await rows('SELECT * FROM nodes WHERE id=1 FOR UPDATE', [], c);
       if (node.maintenance || node.backup_active)
@@ -396,8 +449,10 @@ export function makeApp({ testing = false } = {}) {
           .length
       )
         fail(409, 'Your account already has a server');
+      if ((await rows('SELECT slug FROM server_addresses WHERE slug=?', [slug], c)).length)
+        fail(409, 'That address is already taken; choose another name');
       const servers = await rows(
-        'SELECT java_port,bedrock_port FROM servers WHERE deleted_at IS NULL',
+        "SELECT java_port,bedrock_port FROM servers s WHERE deleted_at IS NULL OR deleted_at>DATE_SUB(UTC_TIMESTAMP(3),INTERVAL 20 MINUTE) OR EXISTS (SELECT 1 FROM server_addresses a WHERE a.server_id=s.id AND a.state<>'removed')",
         [],
         c,
       );
@@ -413,9 +468,17 @@ export function makeApp({ testing = false } = {}) {
         [serverId, u.id, body.name, 25565 + slot, 19132 + slot],
         c,
       );
+      await exec('INSERT INTO server_addresses(slug,server_id) VALUES (?,?)', [slug, serverId], c);
       await exec(
-        'INSERT INTO operations(id,server_id,actor_id,kind,idempotency_key) VALUES (?,?,?,?,?)',
-        [operationId, serverId, u.id, 'provision', 'provision:' + serverId],
+        'INSERT INTO operations(id,server_id,actor_id,kind,idempotency_key,payload) VALUES (?,?,?,?,?,?)',
+        [
+          operationId,
+          serverId,
+          u.id,
+          'provision',
+          'provision:' + serverId,
+          JSON.stringify({ runtime }),
+        ],
         c,
       );
       await exec(
@@ -428,13 +491,32 @@ export function makeApp({ testing = false } = {}) {
     await audit(u.id, 'server.create', id);
     return reply.code(202).send({ id });
   });
-  for (const kind of ['start', 'stop', 'delete', 'settings', 'command', 'backup', 'restore']) {
+  for (const kind of [
+    'start',
+    'stop',
+    'restart',
+    'delete',
+    'settings',
+    'command',
+    'backup',
+    'restore',
+  ]) {
     app.post('/v1/servers/:id/' + kind, async (req, reply) => {
       const s = await owned(req),
         u = user(req);
       const key = z.string().min(16).max(80).parse(req.headers['idempotency-key']);
       let payload: any = {};
+      if (kind === 'restart' && !s.permissions.includes('start'))
+        fail(403, 'Restart also requires start permission');
       if (kind === 'settings') payload = settingsSchema.parse(req.body);
+      const changesIdentity = kind === 'settings' && Object.hasOwn(payload, 'online-mode');
+      const operationKind = changesIdentity ? 'identity' : kind;
+      if (changesIdentity) {
+        if (!s.isOwner) fail(403, 'Only the server owner can change Java account verification');
+        if (!payload.confirmIdentityChange)
+          fail(400, 'Confirm the change to Java player identity before saving');
+      }
+      delete payload.confirmIdentityChange;
       if (kind === 'delete') payload = z.object({ confirmName: z.literal(s.name) }).parse(req.body);
       if (kind === 'command')
         payload = z
@@ -461,7 +543,7 @@ export function makeApp({ testing = false } = {}) {
         if (existing) {
           if (
             existing.server_id !== s.id ||
-            existing.kind !== kind ||
+            existing.kind !== operationKind ||
             JSON.stringify(
               typeof existing.payload === 'string'
                 ? JSON.parse(existing.payload)
@@ -495,9 +577,51 @@ export function makeApp({ testing = false } = {}) {
         }
         if (kind === 'start' && locked.reservation)
           fail(409, 'Reserved capacity needs operator verification');
+        if (kind === 'restart' && locked.state !== 'running')
+          fail(409, 'The server must be running to restart');
         if (kind === 'start' && locked.state === 'queued') fail(409, 'Server is already queued');
         if (kind === 'start' && !['offline', 'queued'].includes(locked.state))
           fail(409, 'Server must be offline before starting');
+        if (kind === 'start') {
+          const [failedSetup] = await rows(
+            "SELECT initial.id FROM operations initial WHERE initial.server_id=? AND initial.kind='software' AND initial.status='failed' AND initial.idempotency_key LIKE 'initial-software:%' AND NOT EXISTS (SELECT 1 FROM operations recovered WHERE recovered.server_id=initial.server_id AND recovered.kind IN ('software','rollback') AND recovered.status='done' AND recovered.created_at>initial.created_at) LIMIT 1",
+            [s.id],
+            c,
+          );
+          if (failedSetup)
+            fail(409, 'Install server software or restore a checkpoint before starting');
+        }
+        if (kind === 'settings') {
+          const runtime = runtimeOf(locked);
+          if (changesIdentity) {
+            if (locked.owner_id !== u.id)
+              fail(403, 'Only the server owner can change Java account verification');
+            if (runtime.edition !== 'java') fail(400, 'This option applies to Java Edition only');
+            if (locked.reservation) fail(409, 'Reserved capacity needs operator verification');
+          }
+          const saved =
+            typeof locked.settings === 'string' ? JSON.parse(locked.settings) : locked.settings;
+          const advanced = Object.keys(payload).filter((key) =>
+            Object.hasOwn(advancedProperties, key),
+          );
+          if (
+            runtime.edition === 'bedrock' &&
+            (advanced.length ||
+              'allow-flight' in payload ||
+              'spawn-protection' in payload ||
+              (payload['view-distance'] !== undefined && payload['view-distance'] !== 6) ||
+              (payload['simulation-distance'] !== undefined &&
+                payload['simulation-distance'] !== 4))
+          )
+            fail(
+              400,
+              'Native Bedrock uses view distance 6 and tick distance 4 on this node; Java-only settings are unavailable.',
+            );
+          const unsupported = advanced.find(
+            (key) => !supportsAdvancedProperty(key, runtime.version, saved ?? {}),
+          );
+          if (unsupported) fail(400, unsupported + ' is unavailable on this Minecraft version.');
+        }
         if (['settings', 'restore'].includes(kind) && locked.state !== 'offline')
           fail(409, 'Stop the server before making this change');
         if (kind === 'command' && locked.state !== 'running') fail(409, 'Server is not running');
@@ -506,16 +630,16 @@ export function makeApp({ testing = false } = {}) {
         if (
           (
             await rows(
-              "SELECT id FROM operations WHERE server_id=? AND status IN ('pending','dispatched') AND kind<>'start'",
-              [s.id],
+              "SELECT id FROM operations WHERE server_id=? AND status IN ('pending','dispatched') AND kind<>'start' AND (?=FALSE OR kind<>'restart')",
+              [s.id, ['stop', 'delete'].includes(kind)],
               c,
             )
           ).length
         )
           fail(409, 'Another operation is in progress');
-        if (kind === 'start') {
+        if (kind === 'start' || kind === 'restart') {
           const [rate] = await rows(
-            "SELECT COUNT(*) AS n FROM operations WHERE actor_id=? AND kind='start' AND created_at>DATE_SUB(UTC_TIMESTAMP(3),INTERVAL 1 HOUR)",
+            "SELECT COUNT(*) AS n FROM operations WHERE actor_id=? AND kind IN ('start','restart') AND created_at>DATE_SUB(UTC_TIMESTAMP(3),INTERVAL 1 HOUR)",
             [u.id],
             c,
           );
@@ -527,10 +651,10 @@ export function makeApp({ testing = false } = {}) {
         const operationId = randomUUID();
         await exec(
           'INSERT INTO operations(id,server_id,actor_id,kind,idempotency_key,payload) VALUES (?,?,?,?,?,?)',
-          [operationId, s.id, u.id, kind, key, JSON.stringify(payload)],
+          [operationId, s.id, u.id, operationKind, key, JSON.stringify(payload)],
           c,
         );
-        if (['start', 'backup', 'restore'].includes(kind)) {
+        if (changesIdentity || ['start', 'backup', 'restore', 'restart'].includes(kind)) {
           const [node] = await rows(
             'SELECT maintenance,backup_active FROM nodes WHERE id=1',
             [],
@@ -539,11 +663,13 @@ export function makeApp({ testing = false } = {}) {
           if (node.maintenance || node.backup_active) fail(503, 'Hosting is in maintenance');
           if (kind === 'start')
             await exec("UPDATE servers SET desired='running',state='queued' WHERE id=?", [s.id], c);
-          await exec(
-            'INSERT INTO queue_entries(server_id,operation_id) VALUES (?,?) ON DUPLICATE KEY UPDATE operation_id=VALUES(operation_id)',
-            [s.id, operationId],
-            c,
-          );
+          if (kind !== 'restart')
+            await exec(
+              'INSERT INTO queue_entries(server_id,operation_id) VALUES (?,?) ON DUPLICATE KEY UPDATE operation_id=VALUES(operation_id)',
+              [s.id, operationId],
+              c,
+            );
+          else await exec("UPDATE servers SET desired='running' WHERE id=?", [s.id], c);
         }
         if (kind === 'stop' || kind === 'delete') {
           await exec("UPDATE servers SET desired='offline' WHERE id=?", [s.id], c);
@@ -553,6 +679,11 @@ export function makeApp({ testing = false } = {}) {
             c,
           );
           await exec('DELETE FROM queue_entries WHERE server_id=?', [s.id], c);
+          await exec(
+            "UPDATE operations SET status='done',finished_at=UTC_TIMESTAMP(3) WHERE server_id=? AND kind='restart' AND status IN ('pending','dispatched')",
+            [s.id],
+            c,
+          );
         }
         return operationId;
       });
@@ -564,7 +695,7 @@ export function makeApp({ testing = false } = {}) {
     const s = await owned(req);
     return {
       operations: await rows(
-        'SELECT id,kind,status,error,created_at FROM operations WHERE server_id=? ORDER BY created_at DESC LIMIT 20',
+        "SELECT id,kind,status,error,created_at,CASE WHEN kind='stop' THEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.reason')),'requested') END AS stop_reason FROM operations WHERE server_id=? ORDER BY created_at DESC LIMIT 20",
         [s.id],
       ),
     };
@@ -605,12 +736,8 @@ export function makeApp({ testing = false } = {}) {
   app.get('/v1/servers/:id/events', async (req, reply) => {
     const s = await owned(req),
       owner = req.user!.id;
-    if (
-      (streams.get(owner) || 0) >= 2 ||
-      Array.from(streams.values()).reduce((a, b) => a + b, 0) >= 64
-    )
-      fail(429, 'Too many live views');
-    streams.set(owner, (streams.get(owner) || 0) + 1);
+    const release = acquireLive(owner);
+    if (!release) fail(429, 'Too many live views');
     reply.hijack();
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -621,11 +748,11 @@ export function makeApp({ testing = false } = {}) {
       'X-Accel-Buffering': 'no',
     });
     let closed = false,
-      last = /^\d+-\d+$/.test(String(req.headers['last-event-id'] || ''))
-        ? String(req.headers['last-event-id'])
-        : '0-0';
+      last = String(req.headers['last-event-id'] || (req.query as any).after || '0-0');
+    if (!cursorPattern.test(last)) last = '0-0';
     reply.raw.on('close', () => {
       closed = true;
+      release();
     });
     try {
       for (let i = 0; i < 60 && !closed; i++) {
@@ -634,10 +761,7 @@ export function makeApp({ testing = false } = {}) {
           [hash(req.cookies[config.cookie] || '')],
         );
         if (!still[0] || still[0].suspended) break;
-        const [current] = await rows(
-          'SELECT * FROM servers WHERE id=? AND owner_id=? AND deleted_at IS NULL',
-          [s.id, owner],
-        );
+        const current = await authorizedServer(req, owner).catch(() => null);
         if (!current) break;
         reply.raw.write('event: status\ndata: ' + JSON.stringify(await visible(current)) + '\n\n');
         reply.raw.write(
@@ -649,11 +773,19 @@ export function makeApp({ testing = false } = {}) {
             'id: ' + entry.id + '\nevent: log\ndata: ' + JSON.stringify(entry) + '\n\n',
           );
         }
-        await new Promise((resolve) => setTimeout(resolve, 5000));
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(done, 5000);
+          function done() {
+            clearTimeout(timer);
+            reply.raw.off('close', done);
+            resolve();
+          }
+          reply.raw.once('close', done);
+        });
       }
     } catch {
     } finally {
-      streams.set(owner, Math.max(0, (streams.get(owner) || 1) - 1));
+      release();
       reply.raw.end();
     }
   });
@@ -713,6 +845,7 @@ export function makeApp({ testing = false } = {}) {
         'addon',
         'config',
         'rollback',
+        'manage',
       ].includes(failed.kind);
       if (resource) {
         if (node.maintenance || node.backup_active) fail(503, 'Hosting is in maintenance');

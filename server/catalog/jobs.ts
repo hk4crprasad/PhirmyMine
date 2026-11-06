@@ -67,7 +67,10 @@ export async function processCatalogJob(
     if (payload.expectedRuntime !== runtimeHash(s))
       throw new Error('Software changed after request was queued');
     let plan: any;
-    if (op.kind === 'software')
+    if (op.kind === 'manage')
+      plan = { task: 'management', action: payload.action, data: payload.data, files: [] };
+    else if (op.kind === 'identity') plan = { task: 'addons', files: [] };
+    else if (op.kind === 'software')
       plan = {
         task: 'software',
         runtime: payload.runtime,
@@ -156,6 +159,7 @@ export async function processCatalogJob(
     return 'failed';
   }
   if (status.state !== 'done') throw new Error('Unknown artifact job result');
+  if (op.kind === 'identity') return 'done';
   if (op.kind === 'software' || op.kind === 'rollback')
     await configureEngine(s, status.runtime || payload.runtime);
   await transaction(async (c) => {
@@ -180,7 +184,7 @@ export async function processCatalogJob(
             [s.id, item.projectId, item.versionId, JSON.stringify(item), item.enabled !== false],
             c,
           );
-    } else if (op.kind === 'config') {
+    } else if (op.kind === 'config' || op.kind === 'manage') {
       // The protected job atomically wrote the selected configuration file.
     } else if (payload.action === 'install') {
       for (const item of payload.packages)

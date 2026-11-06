@@ -122,3 +122,11 @@ Extract into a private recovery directory, never blindly over `/`. The archive c
 - https://restic.readthedocs.io/en/stable/030_preparing_a_new_repo.html
 
 Cloudflare trust ranges are obtained from the official public [IP-address API](https://developers.cloudflare.com/api/resources/ips/methods/list/); the www feed returned HTTP 403 during deployment.
+
+## Per-server Minecraft addresses
+
+Keep `A mc → 4.240.114.186` and `A *.mc → 4.240.114.186`, DNS only, TTL Auto. Each chosen label also gets an exact `A <label>.mc` plus `SRV _minecraft._tcp.<label>.mc`, priority 0, weight 5, TTL 300, assigned Java port, target `mc.phirmy.com`. An exact A avoids wildcard closest-encloser surprises once a descendant SRV exists. Java players can omit the port after both records verify; Bedrock players still enter the assigned Bedrock port. Web hosts are independent and their records must not be changed by this integration.
+
+The optional Cloudflare token needs Zone DNS Edit and Zone Read for only phirmy.com. Store it as `CLOUDFLARE_API_TOKEN` in ignored `.private/cloudflare.env`; deployment keeps it only in restricted root configuration and the worker environment. The API receives only a boolean indicating automation availability. Worker requests derive all names internally under mc.phirmy.com, reconcile before retrying a create, and refuse to overwrite unowned records. If the token is missing, address setup waits for administrator configuration; players are never asked to manage DNS. Operator-only recovery records are documented above. New users must enter an available address label before creation; the form checks availability and SQL reserves the exact label atomically. Taken/reserved/retired labels are rejected rather than replaced with an automatic suffix. Existing chosen addresses are preserved. No new DNS records or credentials are needed from the operator for this onboarding change.
+
+Old labels remain reserved. Retired managed records are removed, their SRV absence is checked, and a deleted server's port has a twenty-minute cooldown. A manual or conflicting stale SRV blocks reuse until it is removed. Never bypass that check merely to recycle an allocation.

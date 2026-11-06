@@ -18,6 +18,17 @@ import urllib.parse
 import urllib.request
 import uuid
 import zipfile
+import importlib.util
+
+
+def management_module():
+    spec = importlib.util.spec_from_file_location(
+        "phirmy_management", "/opt/phirmy/deploy/scripts/management.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
 
 os.umask(0o077)
 ROOT = Path("/srv/phirmy-worlds")
@@ -92,6 +103,7 @@ def config_path(value):
     if (
         len(value) > 240
         or not value.startswith(("config/", "defaultconfigs/", "plugins/"))
+        or re.match(r"^plugins/(geyser|floodgate)(?:[-_.]|/|$)", value, re.I)
         or value.endswith((".jar", ".disabled"))
         or PurePosixPath(value).suffix.lower()
         not in (
@@ -123,8 +135,16 @@ def inside(root, value):
 
 
 def validate(plan):
-    if plan.get("task") not in ("software", "addons", "rollback", "config"):
+    if plan.get("task") not in (
+        "software",
+        "addons",
+        "rollback",
+        "config",
+        "management",
+    ):
         raise ValueError("Invalid task")
+    if plan["task"] == "management":
+        management_module().validate(plan)
     files = plan.get("files", [])
     if not isinstance(files, list) or len(files) > 100:
         raise ValueError("Too many files")
@@ -364,7 +384,9 @@ def run(volume, operation, directory):
         ]
         offline(volume)
         phase("Applying files to stopped server")
-        if plan["task"] == "rollback":
+        if plan["task"] == "management":
+            state.update(management_module().apply(volume, plan))
+        elif plan["task"] == "rollback":
             snapshots = json.loads(
                 restic(["snapshots", "--json", "--tag", "server-" + volume.name]).stdout
             )
@@ -673,7 +695,7 @@ if __name__ == "__main__":
                         "--collect",
                         "--unit=phirmy-artifact-" + operation,
                         "--service-type=exec",
-                        "--property=MemoryMax=384M",
+                        "--property=MemoryMax=1024M",
                         "--property=CPUQuota=50%",
                         "--property=Nice=10",
                         "--property=RuntimeMaxSec=20min",
@@ -704,12 +726,15 @@ if __name__ == "__main__":
                     == 0
                 )
                 if not active:
-                    state.update(
-                        state="failed",
-                        phase="Install job stopped unexpectedly",
-                        error="Review checkpoint before retry",
-                    )
-                    atomic(directory / "status.json", state)
+                    # Do not overwrite a result committed while systemctl was running.
+                    state = json.loads((directory / "status.json").read_text())
+                    if state["state"] in ("pending", "running"):
+                        state.update(
+                            state="failed",
+                            phase="Install job stopped unexpectedly",
+                            error="Review checkpoint before retry",
+                        )
+                        atomic(directory / "status.json", state)
             print(json.dumps(state))
     elif action == "run":
         run(volume, operation, directory)

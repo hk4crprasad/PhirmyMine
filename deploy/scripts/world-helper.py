@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import uuid
+from urllib.parse import urlsplit
 
 os.umask(0o077)
 if os.geteuid() != 0:
@@ -118,6 +119,95 @@ choices = {
     "difficulty": ["peaceful", "easy", "normal", "hard"],
     "gamemode": ["survival", "creative", "adventure", "spectator"],
 }
+if native_bedrock:
+    bounds["view-distance"] = (6, 6)
+    bounds["simulation-distance"] = (4, 4)
+
+
+# These tenant-writable keys are independent of the HTTP validation boundary.
+advanced_booleans = {
+    "hardcore",
+    "generate-structures",
+    "accepts-transfers",
+    "enable-code-of-conduct",
+    "broadcast-console-to-ops",
+    "enforce-whitelist",
+    "hide-online-players",
+    "log-ips",
+    "require-resource-pack",
+    "sync-chunk-writes",
+}
+advanced_bounds = {
+    "function-permission-level": (1, 4),
+    "op-permission-level": (0, 4),
+    "chat-spam-threshold-seconds": (0, 60),
+    "command-spam-threshold-seconds": (0, 60),
+    "player-idle-timeout": (0, 120),
+    "entity-broadcast-range-percentage": (10, 100),
+    "network-compression-threshold": (0, 1024),
+    "pause-when-empty-seconds": (0, 600),
+    "rate-limit": (0, 1000),
+}
+advanced_text = {
+    "bug-report-link": (512, "https"),
+    "resource-pack": (512, "https"),
+    "resource-pack-prompt": (512, "json"),
+    "resource-pack-id": (36, "uuid"),
+    "resource-pack-sha1": (40, "sha1"),
+}
+advanced_choices = {"region-file-compression": ["deflate", "lz4"]}
+advanced_keys = (
+    advanced_booleans
+    | advanced_bounds.keys()
+    | advanced_text.keys()
+    | advanced_choices.keys()
+)
+
+
+def single_line(value, maximum):
+    if not isinstance(value, str) or any(
+        ord(char) < 32 or ord(char) in (127, 133, 8232, 8233) for char in value
+    ):
+        return False
+    try:
+        return len(value.encode("utf-16-le")) <= maximum * 2
+    except UnicodeError:
+        return False
+
+
+def valid_advanced(key, value):
+    if key in advanced_booleans:
+        return type(value) is bool
+    if key in advanced_bounds:
+        minimum, maximum = advanced_bounds[key]
+        return type(value) is int and minimum <= value <= maximum
+    if key in advanced_choices:
+        return value in advanced_choices[key]
+    maximum, kind = advanced_text[key]
+    if not single_line(value, maximum):
+        return False
+    if not value:
+        return True
+    if kind == "sha1":
+        return bool(re.fullmatch(r"[a-fA-F0-9]{40}", value))
+    if kind == "uuid":
+        return bool(
+            re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", value)
+        )
+    try:
+        if kind == "json":
+            return isinstance(json.loads(value), (str, list, dict))
+        parsed = urlsplit(value)
+        return (
+            bool(re.match(r"https://[a-zA-Z0-9\[]", value, re.IGNORECASE))
+            and not re.search(r"[\s\\]", value)
+            and parsed.scheme == "https"
+            and bool(parsed.hostname)
+            and parsed.username is None
+            and parsed.password is None
+        )
+    except (ValueError, RecursionError):
+        return False
 
 
 def decode_value(value):
@@ -144,18 +234,22 @@ def read_properties():
                 "allow-list": "white-list",
                 "tick-distance": "simulation-distance",
             }.get(key, key)
-        if not separator or key not in property_defaults:
+        if not separator:
+            continue
+        basic = key in property_defaults
+        if not basic and (native_bedrock or key not in advanced_keys):
             continue
         value = value if native_bedrock else decode_value(value)
-        original = property_defaults[key]
-        if isinstance(original, bool):
-            result[key] = value.lower() == "true"
-        elif isinstance(original, int):
+        if isinstance(property_defaults.get(key), bool) or key in advanced_booleans:
+            if value.lower() not in ("true", "false"):
+                continue
+            value = value.lower() == "true"
+        elif isinstance(property_defaults.get(key), int) or key in advanced_bounds:
             try:
-                result[key] = int(value)
+                value = int(value)
             except ValueError:
-                pass
-        else:
+                continue
+        if basic or valid_advanced(key, value):
             result[key] = value
     return result
 
@@ -196,7 +290,11 @@ if action == "inspect":
     print(json.dumps(observed))
     raise SystemExit(0)
 if action == "prepare":
-    port = int(value)
+    options = re.fullmatch(r"([0-9]{5})(?::(online|offline))?", value)
+    if not options or (native_bedrock and options[2] == "offline"):
+        raise SystemExit("invalid startup options")
+    port = int(options[1])
+    verified = options[2] != "offline"
     if not 19132 <= port <= 19143:
         raise SystemExit("invalid Bedrock port")
     path.mkdir(exist_ok=True)
@@ -275,10 +373,10 @@ if action == "prepare":
                 + str(port - 19132 + 25565)
                 + "\n  auth-type: floodgate\nsignaling:\n  mode: builtin\n  builtin:\n    advertise-addresses:\n      - 4.240.114.186\nconfig-version: 4\n"
             )
-    # Software archives and packs cannot replace host-managed authentication/allocations.
+    # Software archives and packs cannot replace the database-selected mode or allocations.
     managed_properties = {
         "server-port": str(port if native_bedrock else port - 19132 + 25565),
-        "online-mode": "true",
+        "online-mode": str(verified).lower(),
         "enable-rcon": "false",
     }
     if native_bedrock:
@@ -293,8 +391,9 @@ if action == "prepare":
                 "max-players": str(min(6, max(1, read_properties()["max-players"]))),
                 "allow-list": str(read_properties()["white-list"]).lower(),
                 "tick-distance": str(
-                    min(4, max(2, read_properties()["simulation-distance"]))
+                    min(4, max(4, read_properties()["simulation-distance"]))
                 ),
+                "view-distance": "6",
             }
         )
     else:
@@ -305,7 +404,18 @@ if action == "prepare":
                 "max-players": str(min(6, max(1, read_properties()["max-players"]))),
             }
         )
+        if re.fullmatch(r"\d+\.\d+(?:\.\d+)?", version) and (
+            tuple(int(part) for part in version.split(".")) + (0,)
+        ) >= (1, 21, 2):
+            managed_properties["pause-when-empty-seconds"] = str(
+                read_properties().get("pause-when-empty-seconds", 60)
+            )
     lines = bounded_text(properties, 64 * 1024).splitlines()
+    if not verified:
+        managed_properties["enforce-secure-profile"] = "false"
+    # Separate trusted keys from a possible continuation in an imported file.
+    if lines and lines[-1].endswith("\\"):
+        lines.append("")
     for key, value in managed_properties.items():
         lines = [line for line in lines if not line.startswith(key + "=")]
         encoded = (
@@ -330,16 +440,20 @@ else:
     if (
         not isinstance(settings, dict)
         or not settings
-        or set(settings) - (set(property_defaults) | {"pvp"})
+        or set(settings)
+        - (set(property_defaults) | advanced_keys | {"pvp", "online-mode"})
     ):
         raise SystemExit("unsupported settings")
+    if native_bedrock and settings.keys() & (
+        advanced_keys | {"spawn-protection", "allow-flight", "online-mode"}
+    ):
+        raise SystemExit("Java-only settings do not apply to native Bedrock")
     for key, val in settings.items():
-        if key == "motd":
-            if (
-                not isinstance(val, str)
-                or not 1 <= len(val) <= 80
-                or any(ord(c) < 32 or ord(c) == 127 for c in val)
-            ):
+        if key in advanced_keys:
+            if not valid_advanced(key, val):
+                raise SystemExit("invalid advanced property: " + key)
+        elif key == "motd":
+            if not val or not single_line(val, 80):
                 raise SystemExit("invalid MOTD")
         elif key in choices:
             if val not in choices[key]:
@@ -354,6 +468,10 @@ else:
     if properties.is_symlink() or not properties.is_file():
         raise SystemExit("invalid properties file")
     lines = bounded_text(properties, 64 * 1024).splitlines()
+    if "online-mode" in settings:
+        if not settings["online-mode"]:
+            settings["enforce-secure-profile"] = False
+        lines.append("")
     for key, val in settings.items():
         # Modern Minecraft stores PvP as minecraft:pvp, applied by the worker after startup.
         if key == "pvp" and modern_pvp:
@@ -369,7 +487,10 @@ else:
         encoded = text
         if not native_bedrock:
             encoded = ""
-            for char in text.replace("\\", "\\\\"):
+            escaped = text.replace("\\", "\\\\")
+            if escaped.startswith(" "):
+                escaped = "\\" + escaped
+            for char in escaped:
                 if ord(char) < 128:
                     encoded += char
                 else:

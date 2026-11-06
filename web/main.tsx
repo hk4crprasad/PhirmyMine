@@ -1,3 +1,17 @@
+import { subscribeConsole } from './live.ts';
+import { supportsAdvancedProperty } from '../server/property-fields.ts';
+import { ConsoleOutput } from './console.tsx';
+import { MotdPage } from './motd.tsx';
+import {
+  AdvancedProperties,
+  PropertySwitch,
+  availableProperties,
+  parsePropertyEdits,
+  serializeProperties,
+} from './properties.tsx';
+import { AddressPage, ConnectionGuide } from './connect.tsx';
+import { CreateServerForm } from './create.tsx';
+import { AccountOverview, worldStatus } from './account.tsx';
 import React, { useEffect, useState, useRef } from 'react';
 import {
   ArrowUpRight,
@@ -18,10 +32,17 @@ import {
   Layers,
   FileText,
   Blocks,
+  Users,
+  ShieldCheck,
+  Clock3,
+  Cpu,
+  MemoryStick,
+  MessageSquareText,
 } from 'lucide-react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 import { SoftwarePage, ContentPage, ModpacksPage, FilesPage } from './customize.tsx';
+import { AccessPage, FileBrowserPage, WorldsPage, PlayersPage } from './manage.tsx';
 const API = 'https://apic.phirmy.com';
 type Status = { maintenance: boolean; slots: number; active: number; queued: number };
 type Session = {
@@ -30,14 +51,21 @@ type Session = {
 };
 type Server = {
   id: string;
+  permissions?: string[];
+  isOwner?: boolean;
   name: string;
   state: string;
-  javaAddress: string;
-  bedrockHost: string;
+  address?: { hostname: string; state: string };
+  targetSoftware?: { name: string; version: string } | null;
+  javaAddress: string | null;
+  bedrockHost: string | null;
   bedrockPort: number;
   players: number | null;
   memoryBytes: number;
   memoryLimitMiB: number;
+  diskLimitMiB: number;
+  cpuLimitPercent: number;
+  startedAt: string | null;
   queuePosition: number | null;
   error: string | null;
   settings: Record<string, unknown>;
@@ -49,7 +77,13 @@ type Server = {
     edition: string;
     geyser: string;
   };
-  runtime: { software: string; version: string; build: string; edition: string };
+  runtime: {
+    software: string;
+    version: string;
+    build: string;
+    edition: string;
+    modernPvp?: boolean;
+  };
   operation: null | {
     id: string;
     kind: string;
@@ -64,6 +98,7 @@ async function api(path: string, method = 'GET', body?: unknown) {
   const response = await fetch(API + path, {
     method,
     credentials: 'include',
+    signal: AbortSignal.timeout(15000),
     headers: {
       ...(method !== 'GET'
         ? {
@@ -81,13 +116,21 @@ async function api(path: string, method = 'GET', body?: unknown) {
   } catch {
     throw new Error('The service is temporarily unavailable. Please try again.');
   }
-  if (!response.ok) throw new Error(data.error || 'Request failed');
+  if (!response.ok) {
+    const fields = Array.isArray(data.fields) ? data.fields.filter(Boolean) : [];
+    const message = data.error || 'Request failed';
+    throw Object.assign(
+      new Error(fields.length ? message + ' (' + fields.join(', ') + ')' : message),
+      { status: response.status },
+    );
+  }
   return data;
 }
-function Brand() {
+function Brand({ dark = false }: { dark?: boolean }) {
   return (
     <a className="brand" href="https://mine.phirmy.com">
-      <img src="/brand/phirmy-dark.png" alt="Phirmy" />
+      <img src="/brand/phirmy-dark.png" alt={dark ? '' : 'Phirmy'} />
+      {dark && <strong>Phirmy</strong>}
       <span>mine</span>
     </a>
   );
@@ -96,6 +139,7 @@ const navIcons: Record<string, React.ElementType> = {
   overview: Globe,
   console: Terminal,
   settings: SlidersHorizontal,
+  motd: MessageSquareText,
   backups: HardDrive,
   activity: History,
   admin: Flag,
@@ -103,6 +147,10 @@ const navIcons: Record<string, React.ElementType> = {
   addons: Package,
   modpacks: Blocks,
   files: FileText,
+  access: ShieldCheck,
+  domains: Globe,
+  worlds: Globe,
+  players: Users,
 };
 function Island() {
   const cubes = Array.from({ length: 7 }, (_, x) => Array.from({ length: 7 }, (_, y) => ({ x, y })))
@@ -367,6 +415,7 @@ function Landing() {
 }
 function Progress({ server, onConsole }: { server: Server; onConsole: () => void }) {
   const operation = server.operation;
+  const waiting = operation?.status === 'pending' && !!server.queuePosition;
   const titles: Record<string, string> = {
     requested: 'Request received',
     provisioning: 'Preparing your server files',
@@ -378,18 +427,25 @@ function Progress({ server, onConsole }: { server: Server; onConsole: () => void
     backup: 'Creating your world backup',
     restore: 'Restoring your world backup',
     settings: 'Saving server properties',
+    identity: 'Changing Java account verification',
     delete: 'Removing your world',
     command: 'Sending your command',
     software: 'Installing server software',
     addon: 'Changing mods or plugins',
     config: 'Saving configuration',
     rollback: 'Restoring recovery checkpoint',
+    manage: 'Updating server files or worlds',
   };
   const active =
     operation ||
     ['requested', 'provisioning', 'queued', 'starting', 'stopping'].includes(server.state);
   if (!active) return null;
   const title =
+    (waiting
+      ? operation.kind === 'provision'
+        ? 'Waiting for server setup'
+        : 'Waiting for a free slot'
+      : '') ||
     (operation && controls[operation.kind]) ||
     (server.state === 'running'
       ? 'Finalizing startup'
@@ -403,7 +459,7 @@ function Progress({ server, onConsole }: { server: Server; onConsole: () => void
       : server.state === 'starting' ||
           (operation?.status === 'dispatched' && operation.kind === 'start')
         ? 2
-        : server.state === 'queued'
+        : waiting || server.state === 'queued'
           ? 1
           : 0;
   return (
@@ -413,22 +469,35 @@ function Progress({ server, onConsole }: { server: Server; onConsole: () => void
         <div>
           <strong>
             {title}
-            {server.state === 'queued' && server.queuePosition ? ' · #' + server.queuePosition : ''}
+            {waiting ? ' · #' + server.queuePosition : ''}
           </strong>
           <p>
             {operation?.progress ||
-              (server.state === 'starting'
-                ? 'Loading Paper, plugins and world chunks. First starts can take a minute.'
-                : server.state === 'queued'
-                  ? 'Your request is saved. It will start automatically when capacity is available.'
-                  : operation?.kind === 'settings'
-                    ? 'The changes are being applied to server.properties.'
-                    : 'Progress updates automatically; you can follow the server output below.')}
+              (waiting && operation.kind === 'software'
+                ? 'Your server is saved. ' +
+                  (server.targetSoftware?.name || 'Software') +
+                  ' will install when the game slot is free.'
+                : waiting && operation.kind === 'identity'
+                  ? 'Waiting for a free slot to save a recovery checkpoint.'
+                  : waiting && operation.kind === 'provision'
+                    ? 'Your address is reserved. Server setup will begin when the setup worker is available.'
+                    : server.state === 'starting'
+                      ? server.runtime.edition === 'bedrock'
+                        ? 'Starting native Bedrock and its network service. Your console shows the current output.'
+                        : 'Loading the selected server software, content and world chunks. First starts can take a few minutes.'
+                      : server.state === 'queued'
+                        ? 'Your request is saved. It will start automatically when capacity is available.'
+                        : operation?.kind === 'settings'
+                          ? 'The changes are being applied to server.properties.'
+                          : 'Progress updates automatically; you can follow the server output below.')}
           </p>
         </div>
-        <button className="text-button" onClick={onConsole}>
-          View console <ArrowUpRight size={14} />
-        </button>
+        {(!server.permissions ||
+          server.permissions.some((cap) => ['console', 'logs'].includes(cap))) && (
+          <button className="text-button" onClick={onConsole}>
+            View console <ArrowUpRight size={14} />
+          </button>
+        )}
       </div>
       {(!operation || ['start', 'provision'].includes(operation.kind)) && (
         <ol className="progress-steps">
@@ -447,35 +516,209 @@ function Progress({ server, onConsole }: { server: Server; onConsole: () => void
     </section>
   );
 }
+function ConsoleDetails({ server }: { server: Server }) {
+  const host =
+    server.runtime.edition === 'bedrock'
+      ? server.bedrockHost && `${server.bedrockHost}:${server.bedrockPort}`
+      : server.javaAddress;
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!server.startedAt) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [server.startedAt]);
+  const seconds = server.startedAt
+    ? Math.max(0, Math.floor((now - new Date(server.startedAt).getTime()) / 1000))
+    : 0;
+  const items = [
+    { Icon: Globe, label: 'Address', value: host || 'Preparing address' },
+    {
+      Icon: Clock3,
+      label: 'Uptime',
+      value: server.startedAt
+        ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m ${seconds % 60}s`
+        : '—',
+    },
+    {
+      Icon: Users,
+      label: 'Players',
+      value: `${server.players ?? '—'} / ${server.settings['max-players'] ?? 6}`,
+    },
+    {
+      Icon: MemoryStick,
+      label: 'Memory',
+      value: `${Math.round(server.memoryBytes / 1048576)} / ${server.memoryLimitMiB} MiB`,
+    },
+    { Icon: Cpu, label: 'CPU limit', value: `${server.cpuLimitPercent ?? 100}%` },
+    {
+      Icon: HardDrive,
+      label: 'Storage limit',
+      value: `${(server.diskLimitMiB ?? 2048) / 1024} GiB`,
+    },
+  ];
+  return (
+    <aside className="console-details" aria-label="Server details">
+      {items.map(({ Icon, label, value }) => (
+        <div className="console-detail" key={label}>
+          <Icon size={19} aria-hidden="true" />
+          <div>
+            <span>{label}</span>
+            <strong>{value}</strong>
+          </div>
+        </div>
+      ))}
+    </aside>
+  );
+}
+function IdentityConfirmation({
+  verifying,
+  onClose,
+  onConfirm,
+}: {
+  verifying: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="panel catalog-dialog"
+      aria-labelledby="identity-heading"
+      onCancel={onClose}
+    >
+      <div className="catalog-dialog-heading">
+        <h2 id="identity-heading">
+          {verifying ? 'Require verified Java accounts?' : 'Allow unverified Java players?'}
+        </h2>
+      </div>
+      <p>
+        Switching modes changes Java player IDs. Inventories and player lists are tied to those IDs.
+      </p>
+      {!verifying && <p>Anyone can claim an unverified username, including an operator’s name.</p>}
+      <p>Phirmy saves a recovery checkpoint before applying the change.</p>
+      <div className="row-actions">
+        <button type="button" className="button outline" onClick={onClose} autoFocus>
+          Cancel
+        </button>
+        <button type="button" className="button" onClick={onConfirm}>
+          {verifying ? 'Require accounts' : 'Allow unverified players'}
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
 function PropertiesEditor({
   server,
   busy,
   onSave,
+  onMotd,
 }: {
   server: Server;
   busy: boolean;
+  onMotd: () => void;
   onSave: (settings: Record<string, unknown>) => unknown;
 }) {
   const [draft, setDraft] = useState<Record<string, unknown>>(server.settings);
   useEffect(() => setDraft(server.settings), [server.id, JSON.stringify(server.settings)]);
   const update = (key: string, value: unknown) => setDraft((old) => ({ ...old, [key]: value }));
+  const native = server.runtime.edition === 'bedrock';
+  const canChangeIdentity = !native && server.isOwner !== false;
+  const keyName = (key: string) =>
+    native
+      ? (
+          {
+            motd: 'server-name',
+            'white-list': 'allow-list',
+            'simulation-distance': 'tick-distance',
+          } as Record<string, string>
+        )[key] || key
+      : key;
   const numeric: [string, string, number, number, string][] = [
     ['max-players', 'Player limit', 1, 6, 'One to six players'],
-    ['view-distance', 'View distance', 2, 6, 'Chunks · maximum 6'],
-    ['simulation-distance', 'Simulation distance', 2, 4, 'Chunks · maximum 4'],
+    [
+      'view-distance',
+      'View distance',
+      native ? 6 : 2,
+      6,
+      native ? '6 chunks · native Bedrock minimum and node limit' : 'Chunks · maximum 6',
+    ],
+    [
+      'simulation-distance',
+      'Simulation distance',
+      native ? 4 : 2,
+      4,
+      native ? '4 chunks · native Bedrock minimum and node limit' : 'Chunks · maximum 4',
+    ],
     ['spawn-protection', 'Spawn protection', 0, 32, 'Blocks · 0 disables protection'],
   ];
   const booleans: [string, string, string][] = [
-    ['white-list', 'Whitelist', 'Only approved players can join. Manage names in Live console.'],
+    ['white-list', 'Whitelist', 'Only approved players can join. Manage names in Players.'],
     ['force-gamemode', 'Force game mode', 'Apply the selected mode whenever a player joins.'],
     ['allow-flight', 'Allow flight', 'Allow flight without the server kicking players for it.'],
-    ['pvp', 'Player versus player', 'Saved world rule, applied automatically on the next start.'],
+    ['pvp', 'Player versus player', 'Applied automatically on the next start.'],
   ];
+  const fields = availableProperties(server.runtime.version, server.settings, native);
+  const values = new Map<string, unknown>([
+    ...(canChangeIdentity
+      ? [['online-mode', server.settings['online-mode'] !== false] as const]
+      : []),
+    ...Object.entries(server.settings)
+      .filter(
+        ([key]) =>
+          ['motd', 'difficulty', 'gamemode'].includes(key) ||
+          numeric.some(([name]) => name === key) ||
+          booleans.some(([name]) => name === key),
+      )
+      .filter(([key]) => !native || !['spawn-protection', 'allow-flight'].includes(key)),
+    ...fields.map(([key, field]): [string, unknown] => [
+      key,
+      server.settings[key] ?? field.default,
+    ]),
+  ]);
+  const [manual, setManual] = useState<string | null>(null);
+  const [manualError, setManualError] = useState('');
+  const preview = [...values].map(([key, value]): [string, unknown] => [
+    keyName(key),
+    draft[key] ?? value,
+  ]);
+  const [identityChange, setIdentityChange] = useState<Record<string, unknown> | null>(null);
+  const submit = (changes: Record<string, unknown>) => {
+    if (Object.hasOwn(changes, 'online-mode')) setIdentityChange(changes);
+    else onSave(changes);
+  };
+  const save = () => {
+    setManualError('');
+    if (manual !== null) {
+      try {
+        const known = new Map([...values].map(([key, value]) => [keyName(key), { key, value }]));
+        const changes = parsePropertyEdits(manual, known, native);
+        if (Object.keys(changes).length) submit(changes);
+        else setManualError('Change at least one property before saving.');
+      } catch (error) {
+        setManualError((error as Error).message);
+      }
+      return;
+    }
+    const changes = [...values].filter(
+      ([key, value]) => Object.hasOwn(draft, key) && draft[key] !== value,
+    );
+    if (changes.length) submit(Object.fromEntries(changes));
+    else setManualError('Change at least one property before saving.');
+  };
   return (
     <section className="panel settings-panel">
       <p className="eyebrow">SERVER CONFIGURATION</p>
       <h2>Server properties</h2>
       <p>Change your world settings, then save while the server is stopped.</p>
+      <button type="button" className="text-button" onClick={onMotd}>
+        <MessageSquareText size={16} aria-hidden="true" /> Open MOTD editor
+      </button>
       <div className="software-info">
         <div>
           <span>SOFTWARE</span>
@@ -502,96 +745,171 @@ function PropertiesEditor({
           Stop your world before editing these properties. Your files will be preserved.
         </div>
       )}
+      <div className="tab-buttons property-modes" role="group" aria-label="Property editor mode">
+        <button
+          type="button"
+          aria-pressed={manual === null}
+          className={manual === null ? 'active' : ''}
+          onClick={() => {
+            setManual(null);
+            setManualError('');
+          }}
+        >
+          Form editor
+        </button>
+        <button
+          type="button"
+          aria-pressed={manual !== null}
+          className={manual !== null ? 'active' : ''}
+          onClick={() => {
+            if (manual === null) setManual(serializeProperties(preview, native));
+            setManualError('');
+          }}
+        >
+          Manual editor
+        </button>
+      </div>
       <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          onSave(draft);
+        onSubmit={(event) => {
+          event.preventDefault();
+          save();
         }}
       >
         <fieldset disabled={busy || server.state !== 'offline'}>
-          <label>
-            Welcome message <code>motd</code>
-            <input
-              value={String(draft.motd ?? '')}
-              onChange={(e) => update('motd', e.target.value)}
-              maxLength={80}
-              required
-            />
-          </label>
-          <div className="property-grid">
-            <label>
-              Difficulty <code>difficulty</code>
-              <select
-                value={String(draft.difficulty)}
-                onChange={(e) => update('difficulty', e.target.value)}
-              >
-                {['peaceful', 'easy', 'normal', 'hard'].map((value) => (
-                  <option key={value}>{value}</option>
-                ))}
-              </select>
+          {manual !== null ? (
+            <label className="manual-properties">
+              Edit server.properties
+              <small>
+                Use one key=value pair per line. Omitted keys keep their saved values. Protected
+                fields are listed in the form editor.
+              </small>
+              <textarea
+                rows={16}
+                maxLength={16000}
+                spellCheck={false}
+                value={manual}
+                onChange={(event) => setManual(event.target.value)}
+              />
             </label>
-            <label>
-              Game mode <code>gamemode</code>
-              <select
-                value={String(draft.gamemode)}
-                onChange={(e) => update('gamemode', e.target.value)}
-              >
-                {['survival', 'creative', 'adventure', 'spectator'].map((value) => (
-                  <option key={value}>{value}</option>
-                ))}
-              </select>
-            </label>
-            {numeric.map(([key, label, min, max, hint]) => (
-              <label key={key}>
-                {label} <code>{key}</code>
-                <input
-                  type="number"
-                  min={min}
-                  max={max}
-                  step={1}
-                  value={Number(draft[key])}
-                  onChange={(e) => update(key, e.target.valueAsNumber)}
-                  required
+          ) : (
+            <>
+              {canChangeIdentity && (
+                <div className="identity-setting">
+                  <PropertySwitch
+                    label={
+                      <>
+                        Require a Minecraft account <code>online-mode</code>
+                      </>
+                    }
+                    hint="Java Edition · Turn off to allow players to join with an unverified username."
+                    checked={(draft['online-mode'] ?? values.get('online-mode')) === true}
+                    onChange={(checked) => update('online-mode', checked)}
+                  />
+                </div>
+              )}
+              <div className="property-grid">
+                <label>
+                  Difficulty <code>difficulty</code>
+                  <select
+                    value={String(draft.difficulty)}
+                    onChange={(e) => update('difficulty', e.target.value)}
+                  >
+                    {['peaceful', 'easy', 'normal', 'hard'].map((value) => (
+                      <option key={value}>{value}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Game mode <code>gamemode</code>
+                  <select
+                    value={String(draft.gamemode)}
+                    onChange={(e) => update('gamemode', e.target.value)}
+                  >
+                    {['survival', 'creative', 'adventure', 'spectator'].map((value) => (
+                      <option key={value}>{value}</option>
+                    ))}
+                  </select>
+                </label>
+                {numeric
+                  .filter(([key]) => !native || key !== 'spawn-protection')
+                  .map(([key, label, min, max, hint]) => (
+                    <label key={key}>
+                      {label} <code>{keyName(key)}</code>
+                      <input
+                        type="number"
+                        min={min}
+                        max={max}
+                        step={1}
+                        value={String(draft[key] ?? '')}
+                        onChange={(e) =>
+                          update(key, e.target.value === '' ? '' : e.target.valueAsNumber)
+                        }
+                        required
+                      />
+                      <small>{hint}</small>
+                    </label>
+                  ))}
+              </div>
+              <div className="property-toggles">
+                {booleans
+                  .filter(([key]) => !native || key !== 'allow-flight')
+                  .map(([key, label, hint]) => (
+                    <PropertySwitch
+                      key={key}
+                      label={
+                        <>
+                          {label} <code>{keyName(key)}</code>
+                        </>
+                      }
+                      hint={hint}
+                      checked={draft[key] === true}
+                      onChange={(checked) => update(key, checked)}
+                    />
+                  ))}
+              </div>
+              {!native && (
+                <AdvancedProperties
+                  fields={fields}
+                  draft={draft}
+                  update={update}
+                  version={server.runtime.version}
                 />
-                <small>{hint}</small>
-              </label>
-            ))}
-          </div>
-          <div className="property-toggles">
-            {booleans.map(([key, label, hint]) => (
-              <label className="checkbox" key={key}>
-                <input
-                  type="checkbox"
-                  checked={draft[key] === true}
-                  onChange={(e) => update(key, e.target.checked)}
-                />
-                <span>
-                  {label}
-                  <small>{hint}</small>
-                </span>
-              </label>
-            ))}
-          </div>
+              )}
+            </>
+          )}
+          {manualError && (
+            <div className="notice error" role="alert">
+              {manualError}
+            </div>
+          )}
           <button className="button" type="submit">
             {busy ? 'Saving…' : 'Save properties'} <ArrowUpRight size={15} />
           </button>
         </fieldset>
       </form>
-      <details className="properties-preview">
-        <summary>Preview server.properties</summary>
-        <pre>
-          {Object.entries(draft)
-            .filter(([key]) => key !== 'pvp')
-            .map(
-              ([key, value]) =>
-                key + '=' + String(value).replace(/\\/g, '\\\\').replace(/\n/g, '\\n'),
-            )
-            .join('\n')}
-          {
-            '\n# Network, authentication and resource limits are managed by Phirmy.\n# PvP uses the minecraft:pvp world rule on this version.'
-          }
-        </pre>
-      </details>
+      {identityChange && (
+        <IdentityConfirmation
+          verifying={identityChange['online-mode'] === true}
+          onClose={() => setIdentityChange(null)}
+          onConfirm={() => {
+            onSave({ ...identityChange, confirmIdentityChange: true });
+            setIdentityChange(null);
+          }}
+        />
+      )}
+      {manual === null && (
+        <details className="properties-preview">
+          <summary>Preview server.properties</summary>
+          <pre>
+            {serializeProperties(
+              preview.filter(
+                ([key]) => key !== 'pvp' || (!native && server.runtime.modernPvp === false),
+              ),
+              native,
+            )}
+          </pre>
+        </details>
+      )}
     </section>
   );
 }
@@ -600,31 +918,25 @@ function Dashboard() {
     [loaded, setLoaded] = useState(false),
     [status, setStatus] = useState<Status | null>(null),
     [server, setServer] = useState<Server | null>(null),
-    [tab, setTab] = useState('overview'),
+    [servers, setServers] = useState<Server[]>([]),
+    [tab, setTab] = useState('dashboard'),
     [error, setError] = useState(''),
     [message, setMessage] = useState(''),
     [busy, setBusy] = useState(false),
-    [name, setName] = useState(''),
-    [eula, setEula] = useState(false),
     [invite, setInvite] = useState(sessionStorage.getItem('phirmy-invite') || ''),
     [logs, setLogs] = useState<string[]>([]),
-    [operations, setOperations] = useState<any[]>([]),
-    [backups, setBackups] = useState<any[]>([]),
+    [operations, setOperations] = useState<{ serverId: string; items: any[] }>(),
+    [backups, setBackups] = useState<{ serverId: string; items: any[] }>(),
     [admin, setAdmin] = useState<any>(null),
-    [consoleConnection, setConsoleConnection] = useState('connecting');
-  const consoleRef = useRef<HTMLPreElement>(null),
-    followConsole = useRef(true),
-    seenLogs = useRef(new Set<string>());
+    [consoleConnection, setConsoleConnection] = useState('connecting'),
+    [consoleTransport, setConsoleTransport] = useState('websocket');
+  const selectedServer = useRef(sessionStorage.getItem('phirmy-server') || '');
   useEffect(() => {
     if (message) {
       const timeout = setTimeout(() => setMessage(''), 6000);
       return () => clearTimeout(timeout);
     }
   }, [message]);
-  useEffect(() => {
-    if (consoleRef.current && followConsole.current)
-      consoleRef.current.scrollTop = consoleRef.current.scrollHeight;
-  }, [logs, tab]);
   async function refresh() {
     const s = await api('/v1/auth/session');
     csrf = s.csrf || '';
@@ -632,9 +944,15 @@ function Dashboard() {
     setStatus(await api('/v1/status'));
     if (s.user?.invited) {
       const result = await api('/v1/servers');
-      setServer(result.servers[0] || null);
+      setServers(result.servers);
+      setServer(
+        result.servers.find((v: Server) => v.id === selectedServer.current) ||
+          result.servers[0] ||
+          null,
+      );
     } else {
       setServer(null);
+      setServers([]);
       setLogs([]);
     }
     setLoaded(true);
@@ -654,49 +972,68 @@ function Dashboard() {
       setError(e.message);
       setLoaded(true);
     });
-    const poll = setInterval(() => refresh().catch(() => {}), 5000);
+    const poll = setInterval(() => refresh().catch(() => {}), 10000);
     return () => clearInterval(poll);
   }, []);
   useEffect(() => {
-    if (!server) return;
+    if (
+      !server ||
+      (server.permissions && !server.permissions.some((cap) => ['console', 'logs'].includes(cap)))
+    ) {
+      setLogs([]);
+      return;
+    }
     setLogs([]);
-    seenLogs.current.clear();
     setConsoleConnection('connecting');
-    const events = new EventSource(API + '/v1/servers/' + server.id + '/events', {
-      withCredentials: true,
+    return subscribeConsole({
+      serverId: server.id,
+      api,
+      onStatus: (data) => {
+        setServer((old) => (old?.id === data.id ? { ...old, ...data } : old));
+        setServers((old) =>
+          old.map((entry) => (entry.id === data.id ? { ...entry, ...data } : entry)),
+        );
+      },
+      onLog: (entry) => setLogs((old) => [...old, entry.line].slice(-300)),
+      onConnection: ({ state, transport }) => {
+        setConsoleConnection(state);
+        setConsoleTransport(transport);
+      },
+      onDenied: () => {
+        setLogs([]);
+        setError('Your console access changed or your session expired. Refresh to continue.');
+      },
     });
-    events.addEventListener('status', (e) =>
-      setServer((old) => (old ? { ...old, ...JSON.parse(e.data) } : old)),
-    );
-    events.addEventListener('console', (e) =>
-      setConsoleConnection(JSON.parse((e as MessageEvent).data).state),
-    );
-    events.addEventListener('log', (e) => {
-      const entry = JSON.parse((e as MessageEvent).data),
-        id = entry.id || (e as MessageEvent).lastEventId;
-      if (id && seenLogs.current.has(id)) return;
-      if (id) seenLogs.current.add(id);
-      if (seenLogs.current.size > 600)
-        seenLogs.current = new Set([...seenLogs.current].slice(-300));
-      setLogs((old) => [...old, String(entry.line)].slice(-300));
-    });
-    events.onerror = () => setConsoleConnection('reconnecting');
-    return () => events.close();
-  }, [server?.id]);
+  }, [server?.id, server?.permissions?.join(',')]);
   useEffect(() => {
+    let active = true;
+    const reportError = (failure: Error) => {
+      if (active) setError(failure.message);
+    };
     if (server && tab === 'activity')
       api('/v1/servers/' + server.id + '/operations')
-        .then((x) => setOperations(x.operations))
-        .catch((e) => setError(e.message));
+        .then((data) => {
+          if (active) setOperations({ serverId: server.id, items: data.operations });
+        })
+        .catch(reportError);
     if (server && tab === 'backups')
       api('/v1/servers/' + server.id + '/backups')
-        .then((x) => setBackups(x.backups))
-        .catch((e) => setError(e.message));
+        .then((data) => {
+          if (active) setBackups({ serverId: server.id, items: data.backups });
+        })
+        .catch(reportError);
     if (tab === 'admin')
       api('/v1/admin/overview')
-        .then(setAdmin)
-        .catch((e) => setError(e.message));
-  }, [tab, server?.id, server?.state]);
+        .then((data) => {
+          if (active) setAdmin(data);
+        })
+        .catch(reportError);
+    return () => {
+      active = false;
+    };
+  }, [tab, server?.id, server?.state, server?.operation?.id]);
+  const visibleBackups = backups?.serverId === server?.id ? backups?.items : undefined;
+  const visibleOperations = operations?.serverId === server?.id ? operations?.items : undefined;
   async function action(fn: () => Promise<unknown>, success = 'Request received.') {
     setBusy(true);
     setError('');
@@ -711,6 +1048,15 @@ function Dashboard() {
       setBusy(false);
     }
   }
+  async function copyAddress(address: string | null, edition: string) {
+    if (!address) return;
+    try {
+      await navigator.clipboard.writeText(address);
+      setMessage(edition + ' address copied.');
+    } catch {
+      setError('Clipboard unavailable. Use the connection guide to select and copy the address.');
+    }
+  }
   function operation(kind: string, body?: unknown) {
     if (!server) return;
     return action(
@@ -718,67 +1064,174 @@ function Dashboard() {
       kind === 'start' ? 'Start requested.' : 'Request received.',
     );
   }
+  const pauseSeconds =
+    server?.runtime.edition === 'java' &&
+    supportsAdvancedProperty('pause-when-empty-seconds', server.runtime.version, server.settings)
+      ? Number(server.settings['pause-when-empty-seconds'] ?? 60)
+      : 0;
   const u = session.user;
+  const canCreate = !servers.some((entry) => entry.isOwner !== false);
+  const accountView =
+    !!u?.invited && (['dashboard', 'create'].includes(tab) || (!server && tab !== 'admin'));
+  function openServer(id: string) {
+    selectedServer.current = id;
+    sessionStorage.setItem('phirmy-server', id);
+    setServer(servers.find((entry) => entry.id === id) || null);
+    setTab('overview');
+  }
+  const allowed = (cap: string) =>
+    !server?.permissions ||
+    server.permissions.includes(cap) ||
+    (cap === 'console' && server.permissions.includes('logs'));
   return (
-    <div className="dashboard">
-      <aside className="sidebar">
-        <Brand />
-        <span className="side-label">YOUR LITTLE CORNER</span>
-        {[
-          ['overview', 'Your world'],
-          ['console', 'Live console'],
-          ['software', 'Software & editions'],
-          ['addons', 'Mods & plugins'],
-          ['modpacks', 'Modpacks'],
-          ['settings', 'World settings'],
-          ['files', 'Configuration files'],
-          ['backups', 'Backups'],
-          ['activity', 'Activity'],
-          ...(u?.role === 'admin' ? [['admin', 'Administration']] : []),
-        ].map(([id, label]) => (
-          <button
-            key={id}
-            className={tab === id ? 'nav-item active' : 'nav-item'}
-            onClick={() => setTab(id)}
-          >
-            <span>{React.createElement(navIcons[id], { size: 17, 'aria-hidden': true })}</span>
-            {label}
-          </button>
-        ))}
-        <div className="side-bottom">
-          <span className="beta-badge">INVITE BETA</span>
-          <p>
-            Small servers.
-            <br />
-            Good company.
-          </p>
-          <a href="mailto:support@phirmy.com">
-            Need a hand? <ArrowUpRight size={15} aria-hidden="true" />
-          </a>
-        </div>
-      </aside>
-      <div className="dashboard-main">
-        <header className="dash-header">
-          <span>
-            YOUR DASHBOARD <span className="slash">/</span> {tab.toUpperCase()}
-          </span>
-          <div>
-            {u ? (
-              <>
-                <span className="avatar">{u.name[0]}</span>
-                <span>{u.name}</span>
-                <button
-                  className="text-button"
-                  onClick={() => action(() => api('/v1/auth/logout', 'POST'), 'Signed out.')}
-                >
-                  Sign out
-                </button>
-              </>
-            ) : (
-              <span className="beta-badge">PHIRMY MINE</span>
-            )}
+    <div
+      className={
+        'dashboard' + (accountView ? ' account-shell' : u?.invited ? ' workspace-shell' : '')
+      }
+    >
+      {!accountView && (
+        <aside className="sidebar">
+          <Brand dark={!!u?.invited} />
+          {u?.invited && (
+            <button className="nav-item" onClick={() => setTab('dashboard')}>
+              <span>
+                <Layers size={17} />
+              </span>{' '}
+              Dashboard
+            </button>
+          )}
+          {servers.length > 1 && (
+            <label className="server-switch">
+              Server
+              <select
+                aria-label="Select server"
+                value={server?.id || ''}
+                onChange={(e) => {
+                  selectedServer.current = e.target.value;
+                  sessionStorage.setItem('phirmy-server', e.target.value);
+                  setServer(servers.find((v) => v.id === e.target.value) || null);
+                  setTab('overview');
+                }}
+              >
+                {servers.map((v) => (
+                  <option value={v.id} key={v.id}>
+                    {v.name}
+                    {v.isOwner === false ? ' · shared' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <span className="side-label">YOUR LITTLE CORNER</span>
+          {[
+            ['overview', 'Your world'],
+            ['console', 'Live console'],
+            ['players', 'Players'],
+            ['software', 'Software & editions'],
+            ['addons', 'Mods & plugins'],
+            ['modpacks', 'Modpacks'],
+            ['settings', 'World settings'],
+            ['motd', 'MOTD editor'],
+            ['worlds', 'Worlds'],
+            ['files', 'Files'],
+            ['backups', 'Backups'],
+            ['domains', 'Server address'],
+            ['access', 'Shared access'],
+            ['activity', 'Activity'],
+            ...(u?.role === 'admin' ? [['admin', 'Administration']] : []),
+          ]
+            .filter(([id]) =>
+              allowed(
+                (
+                  {
+                    console: 'console',
+                    software: 'software',
+                    addons: 'content',
+                    modpacks: 'content',
+                    settings: 'options',
+                    motd: 'options',
+                    files: 'files',
+                    backups: 'backups',
+                    domains: 'domains',
+                    access: 'access',
+                    worlds: 'worlds',
+                    players: 'players',
+                  } as Record<string, string>
+                )[id] || 'view',
+              ),
+            )
+            .map(([id, label]) => (
+              <button
+                key={id}
+                className={tab === id ? 'nav-item active' : 'nav-item'}
+                onClick={() => setTab(id)}
+              >
+                <span>{React.createElement(navIcons[id], { size: 17, 'aria-hidden': true })}</span>
+                {label}
+              </button>
+            ))}
+          <div className="side-bottom">
+            <span className="beta-badge">INVITE BETA</span>
+            <p>
+              Small servers.
+              <br />
+              Good company.
+            </p>
+            <a href="mailto:support@phirmy.com">
+              Need a hand? <ArrowUpRight size={15} aria-hidden="true" />
+            </a>
           </div>
-        </header>
+        </aside>
+      )}
+      <div className="dashboard-main">
+        {accountView ? (
+          <header className="account-header">
+            <a href="https://mine.phirmy.com" className="account-brand">
+              <img src="/brand/phirmy-dark.png" alt="" /> Phirmy <span>Mine</span>
+            </a>
+            <nav aria-label="Account navigation">
+              <button
+                onClick={() => setTab('dashboard')}
+                aria-current={tab !== 'create' ? 'page' : undefined}
+              >
+                Dashboard
+              </button>
+              {server && <button onClick={() => openServer(server.id)}>Game panel</button>}
+              {u?.role === 'admin' && (
+                <button onClick={() => setTab('admin')}>Administration</button>
+              )}
+            </nav>
+            <button
+              className="account-signout"
+              onClick={() => action(() => api('/v1/auth/logout', 'POST'), 'Signed out.')}
+            >
+              Sign out
+            </button>
+          </header>
+        ) : (
+          <header className="dash-header">
+            <span>
+              YOUR DASHBOARD <span className="slash">/</span>{' '}
+              {tab === 'domains' ? 'SERVER ADDRESS' : tab.toUpperCase()}
+            </span>
+            <div>
+              {u ? (
+                <>
+                  <span className="avatar">{u.name[0]}</span>
+                  <span>{u.name}</span>
+                  <button
+                    className="text-button"
+                    onClick={() => action(() => api('/v1/auth/logout', 'POST'), 'Signed out.')}
+                  >
+                    Sign out
+                  </button>
+                </>
+              ) : (
+                <span className="beta-badge">PHIRMY MINE</span>
+              )}
+            </div>
+          </header>
+        )}
         <main className="dash-content">
           {error && (
             <div role="alert" className="notice error">
@@ -950,63 +1403,33 @@ function Dashboard() {
                 </div>
               </section>
             </>
-          ) : !server ? (
+          ) : tab === 'create' && canCreate ? (
             <section className="create-view">
-              <p className="eyebrow">A BLANK CANVAS, MADE OF BLOCKS</p>
-              <h1>
-                What will you
-                <br />
-                call your <em>world?</em>
-              </h1>
-              <p>
-                A cosy crossplay server for you and five friends. Java and Bedrock players can join
-                the same adventure.
-              </p>
+              <button type="button" className="text-button" onClick={() => setTab('dashboard')}>
+                ← Back to dashboard
+              </button>
+              <h1>Configure server</h1>
+              <p>Choose a name, address, and Minecraft software.</p>
               {status?.maintenance && (
                 <div className="notice">
                   We’re preparing the node. You can create your world when admissions open.
                 </div>
               )}
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  action(
-                    () => api('/v1/servers', 'POST', { name, acceptEula: eula }),
-                    'Your world is being prepared.',
-                  );
-                }}
-              >
-                <label>
-                  World name
-                  <input
-                    placeholder="The slightly crooked cottage"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    minLength={3}
-                    maxLength={40}
-                    required
-                  />
-                </label>
-                <label className="checkbox">
-                  <input
-                    type="checkbox"
-                    checked={eula}
-                    onChange={(e) => setEula(e.target.checked)}
-                    required
-                  />
-                  <span>
-                    I accept the{' '}
-                    <a href="https://www.minecraft.net/eula" target="_blank" rel="noreferrer">
-                      Minecraft EULA
-                    </a>{' '}
-                    and understand this is a shared beta.
-                  </span>
-                </label>
-                <button className="button" disabled={busy || !eula || !!status?.maintenance}>
-                  Plant the first block <ArrowUpRight size={15} aria-hidden="true" />
-                </button>
-              </form>
+              <CreateServerForm
+                api={api}
+                perform={action}
+                busy={busy}
+                maintenance={!!status?.maintenance}
+                onCreated={openServer}
+              />
             </section>
+          ) : accountView || !server ? (
+            <AccountOverview
+              user={u}
+              worlds={servers}
+              onCreate={() => setTab('create')}
+              onOpen={openServer}
+            />
           ) : (
             <>
               <div className="world-heading">
@@ -1016,7 +1439,7 @@ function Dashboard() {
                 </div>
                 <span className={'state ' + server.state}>
                   <i className="dot" />
-                  {server.state}
+                  {worldStatus(server)}
                 </span>
               </div>
               {server.error && <div className="notice error">{server.error}</div>}
@@ -1045,15 +1468,28 @@ function Dashboard() {
                       </h2>
                       <p>
                         {server.state === 'offline'
-                          ? 'Start your server when you’re ready. It sleeps after ten empty minutes.'
+                          ? 'Start your server when you’re ready to play.'
                           : server.state === 'queued'
                             ? 'We’ll start your world when a slot becomes available.'
                             : 'Your dashboard will update as things change.'}
                       </p>
+                      {pauseSeconds > 0 && ['offline', 'running'].includes(server.state) && (
+                        <p className="world-idle">
+                          <Clock3 size={15} aria-hidden="true" />
+                          Once started, this world pauses after {pauseSeconds} seconds empty and
+                          wakes when someone joins.
+                        </p>
+                      )}
                       <div className="world-actions">
                         <button
                           className="button"
-                          disabled={busy || server.state !== 'offline' || !!status?.maintenance}
+                          disabled={
+                            busy ||
+                            !allowed('start') ||
+                            server.state !== 'offline' ||
+                            !!server.operation ||
+                            !!status?.maintenance
+                          }
                           onClick={() => operation('start')}
                         >
                           Start world <ArrowUpRight size={17} aria-hidden="true" />
@@ -1061,11 +1497,28 @@ function Dashboard() {
                         <button
                           className="button outline"
                           disabled={
-                            busy || !['running', 'queued', 'starting'].includes(server.state)
+                            busy ||
+                            !allowed('stop') ||
+                            !['running', 'queued', 'starting'].includes(server.state)
                           }
                           onClick={() => operation('stop')}
                         >
                           {server.state === 'queued' ? 'Leave queue' : 'Stop world'}
+                        </button>
+                        <button
+                          className="button outline"
+                          disabled={
+                            busy ||
+                            server.state !== 'running' ||
+                            !!server.operation ||
+                            !allowed('start') ||
+                            !allowed('stop') ||
+                            !!status?.maintenance
+                          }
+                          onClick={() => operation('restart')}
+                        >
+                          <RotateCcw size={16} />
+                          Restart
                         </button>
                       </div>
                     </div>
@@ -1102,20 +1555,25 @@ function Dashboard() {
                   <section className="panel connection">
                     <div>
                       <p className="eyebrow">BRING YOUR PEOPLE</p>
-                      <h2>One world. Two ways in.</h2>
+                      <h2>
+                        {server.runtime.software === 'crossplay'
+                          ? 'One world. Two ways in.'
+                          : 'Your next adventure starts here.'}
+                      </h2>
                     </div>
                     <div className="address" hidden={server.runtime.edition === 'bedrock'}>
                       <span>JAVA EDITION</span>
                       <button
                         title="Copy Java address"
-                        onClick={() => {
-                          navigator.clipboard.writeText(server.javaAddress);
-                          setMessage('Java address copied.');
-                        }}
+                        disabled={!server.javaAddress}
+                        onClick={() => void copyAddress(server.javaAddress, 'Java')}
                       >
-                        {server.javaAddress}
-                        <Copy size={16} aria-hidden="true" />
+                        {server.javaAddress ||
+                          server.address?.hostname ||
+                          'Choose your server address'}
+                        {server.javaAddress && <Copy size={16} aria-hidden="true" />}
                       </button>
+                      {!server.javaAddress && <small>Your address is being prepared.</small>}
                     </div>
                     <div
                       className="address"
@@ -1127,94 +1585,152 @@ function Dashboard() {
                       <span>BEDROCK EDITION</span>
                       <button
                         title="Copy Bedrock address"
-                        onClick={() => {
-                          navigator.clipboard.writeText(
-                            `${server.bedrockHost}:${server.bedrockPort}`,
-                          );
-                          setMessage('Bedrock address copied.');
-                        }}
+                        disabled={!server.bedrockHost}
+                        onClick={() => void copyAddress(server.bedrockHost, 'Bedrock')}
                       >
-                        {server.bedrockHost}
-                        <Copy size={16} aria-hidden="true" />
+                        {server.bedrockHost ||
+                          server.address?.hostname ||
+                          'Choose your server address'}
+                        {server.bedrockHost && <Copy size={16} aria-hidden="true" />}
                       </button>
-                      <small>Port: {server.bedrockPort}</small>
+                      <small>
+                        {server.bedrockHost
+                          ? 'Port: ' + server.bedrockPort
+                          : 'Your address is being prepared.'}
+                      </small>
                     </div>
                   </section>
+                  <ConnectionGuide server={server} />
+                  {(!server.permissions || server.permissions.includes('domains')) && (
+                    <button className="text-button" onClick={() => setTab('domains')}>
+                      Manage server address <ArrowUpRight size={16} />
+                    </button>
+                  )}
                 </>
               ) : tab === 'software' ? (
-                <SoftwarePage server={server} api={api} perform={action} busy={busy} />
+                <SoftwarePage
+                  key={server.id}
+                  server={server}
+                  api={api}
+                  perform={action}
+                  busy={busy}
+                />
               ) : tab === 'addons' ? (
-                <ContentPage server={server} api={api} perform={action} busy={busy} />
+                <ContentPage
+                  key={`${server.id}:${server.runtime.software}:${server.runtime.version}`}
+                  server={server}
+                  api={api}
+                  perform={action}
+                  busy={busy}
+                />
               ) : tab === 'modpacks' ? (
-                <ModpacksPage server={server} api={api} perform={action} busy={busy} />
+                <ModpacksPage
+                  key={server.id}
+                  server={server}
+                  api={api}
+                  perform={action}
+                  busy={busy}
+                />
               ) : tab === 'files' ? (
-                <FilesPage server={server} api={api} perform={action} busy={busy} />
+                <FileBrowserPage
+                  key={server.id}
+                  server={server}
+                  api={api}
+                  perform={action}
+                  busy={busy}
+                  navigate={setTab}
+                />
+              ) : tab === 'worlds' ? (
+                <WorldsPage
+                  key={server.id}
+                  server={server}
+                  api={api}
+                  perform={action}
+                  busy={busy}
+                  navigate={setTab}
+                />
+              ) : tab === 'players' ? (
+                <PlayersPage
+                  key={server.id}
+                  server={server}
+                  api={api}
+                  perform={action}
+                  busy={busy}
+                />
+              ) : tab === 'access' ? (
+                <AccessPage
+                  key={server.id}
+                  server={server}
+                  api={api}
+                  perform={action}
+                  busy={busy}
+                />
+              ) : tab === 'domains' ? (
+                <AddressPage
+                  key={server.id}
+                  server={server}
+                  api={api}
+                  perform={action}
+                  busy={busy}
+                />
               ) : tab === 'console' ? (
-                <section className="panel">
-                  <h2>A window into your world</h2>
-                  <div className="console-toolbar">
-                    <p>Startup output and live server logs. Latest 300 lines.</p>
-                    <span className={'console-connection ' + consoleConnection}>
-                      <i className="dot" />
-                      {consoleConnection === 'connected'
-                        ? 'Live'
-                        : consoleConnection === 'reconnecting'
-                          ? 'Reconnecting…'
-                          : 'Connecting…'}
-                    </span>
-                  </div>
-                  <pre
-                    ref={consoleRef}
-                    onScroll={(e) => {
-                      const box = e.currentTarget;
-                      followConsole.current =
-                        box.scrollHeight - box.scrollTop - box.clientHeight < 70;
-                    }}
-                    className="console"
-                    aria-label="Server console"
-                    tabIndex={0}
+                <div className="console-workspace">
+                  <ConsoleOutput
+                    logs={logs}
+                    state={consoleConnection}
+                    transport={consoleTransport}
+                    serverState={server.state}
                   >
-                    {logs.length
-                      ? logs.join('\n')
-                      : consoleConnection === 'reconnecting'
-                        ? 'Console connection interrupted. Retrying automatically…'
-                        : server.state === 'offline'
-                          ? 'Your world is offline. Startup and server output will appear here when it starts.'
-                          : 'Connecting to server output… Startup progress is shown above.'}
-                  </pre>
-                  <form
-                    className="command-form"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const f = new FormData(e.currentTarget);
-                      operation('command', { action: f.get('action'), value: f.get('value') });
-                    }}
-                  >
-                    <select name="action" aria-label="Action">
-                      <option value="raw">Server command</option>
-                      <option value="say">Say something</option>
-                      <option value="whitelist-add">Whitelist add</option>
-                      <option value="whitelist-remove">Whitelist remove</option>
-                      <option value="op">Make operator</option>
-                      <option value="deop">Remove operator</option>
-                    </select>
-                    <input
-                      name="value"
-                      aria-label="Message or player name"
-                      placeholder="Command, message or player name"
-                      required
-                      maxLength={500}
-                    />
-                    <button className="button" disabled={busy || server.state !== 'running'}>
-                      Send <ArrowUpRight size={15} aria-hidden="true" />
-                    </button>
-                  </form>
-                </section>
+                    {(!server.permissions || server.permissions.includes('console')) && (
+                      <form
+                        className="command-form"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const f = new FormData(e.currentTarget);
+                          operation('command', { action: f.get('action'), value: f.get('value') });
+                        }}
+                      >
+                        <select name="action" aria-label="Action">
+                          <option value="raw">Server command</option>
+                          <option value="say">Say something</option>
+                          <option value="whitelist-add">Whitelist add</option>
+                          <option value="whitelist-remove">Whitelist remove</option>
+                          <option value="op">Make operator</option>
+                          <option value="deop">Remove operator</option>
+                        </select>
+                        <input
+                          name="value"
+                          aria-label="Message or player name"
+                          placeholder="Command, message or player name"
+                          required
+                          maxLength={500}
+                        />
+                        <button className="button" disabled={busy || server.state !== 'running'}>
+                          Send <ArrowUpRight size={15} aria-hidden="true" />
+                        </button>
+                      </form>
+                    )}
+                  </ConsoleOutput>
+                  <ConsoleDetails server={server} />
+                </div>
+              ) : tab === 'motd' ? (
+                <MotdPage
+                  key={server.id + ':' + server.runtime.edition}
+                  name={server.name}
+                  saved={String(server.settings.motd ?? '')}
+                  native={server.runtime.edition === 'bedrock'}
+                  maxPlayers={Number(server.settings['max-players'] ?? 6)}
+                  offline={server.state === 'offline'}
+                  busy={busy || !!server.operation}
+                  onSave={(motd) => operation('settings', { motd })}
+                />
               ) : tab === 'settings' ? (
                 <div>
                   <PropertiesEditor
+                    key={`${server.id}:${server.runtime.software}:${server.runtime.version}`}
                     server={server}
                     busy={busy || !!server.operation}
+                    onMotd={() => setTab('motd')}
                     onSave={(settings) => operation('settings', settings)}
                   />
                   <section className="panel">
@@ -1225,7 +1741,7 @@ function Dashboard() {
                       </p>
                       <button
                         className="text-button danger"
-                        disabled={busy}
+                        disabled={busy || !allowed('delete')}
                         onClick={() => {
                           const value = prompt('Type your world name to delete it permanently:');
                           if (value === server.name) operation('delete', { confirmName: value });
@@ -1251,8 +1767,10 @@ function Dashboard() {
                     Create backup <ArrowUpRight size={15} aria-hidden="true" />
                   </button>
                   <div className="backup-list">
-                    {backups.length ? (
-                      backups.map((b) => (
+                    {!visibleBackups ? (
+                      <p role="status">{error ? 'Backups are unavailable.' : 'Loading backups…'}</p>
+                    ) : visibleBackups.length ? (
+                      visibleBackups.map((b) => (
                         <article key={b.id}>
                           <div>
                             <strong>World backup</strong>
@@ -1301,14 +1819,29 @@ function Dashboard() {
                 <section className="panel">
                   <h2>The little things happening</h2>
                   <div className="activity-list">
-                    {operations.length ? (
-                      operations.map((o) => (
+                    {!visibleOperations ? (
+                      <p role="status">
+                        {error ? 'Activity is unavailable.' : 'Loading activity…'}
+                      </p>
+                    ) : visibleOperations.length ? (
+                      visibleOperations.map((o) => (
                         <article key={o.id}>
                           <span className="activity-dot" />
                           <div>
-                            <strong>{o.kind}</strong>
+                            <strong>
+                              {o.kind === 'identity'
+                                ? 'Java account verification'
+                                : o.kind === 'stop'
+                                  ? 'Stop world'
+                                  : o.kind}
+                            </strong>
                             <p>
                               {o.status}
+                              {o.stop_reason === 'fairness' &&
+                                ' · Freed the slot for a waiting server'}
+                              {o.stop_reason === 'requested' && ' · Requested from the dashboard'}
+                              {o.stop_reason === 'idle' && ' · Previous idle shutdown policy'}
+                              {o.stop_reason === 'suspended' && ' · Owner account suspended'}
                               {o.error ? ' · ' + o.error : ''}
                             </p>
                           </div>

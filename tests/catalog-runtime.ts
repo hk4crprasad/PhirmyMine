@@ -101,7 +101,13 @@ try {
     'INSERT INTO sessions(token_hash,user_id,csrf,expires_at) VALUES (?,?,?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 2 HOUR))',
     [hash(raw), owner, csrf],
   );
-  id = (await request('/v1/servers', { name, acceptEula: true })).id;
+  id = (
+    await request('/v1/servers', {
+      name,
+      addressSlug: 'probe-' + owner.slice(0, 8),
+      acceptEula: true,
+    })
+  ).id;
   for (let i = 0; i < 120; i++) {
     const s = await current();
     if (s.state === 'offline') break;

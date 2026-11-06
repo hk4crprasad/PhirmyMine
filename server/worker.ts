@@ -1,3 +1,4 @@
+import { reconcileAddresses } from './addresses.ts';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -5,10 +6,12 @@ import { readFile } from 'node:fs/promises';
 import { config } from './config.ts';
 import { db, rows, exec, transaction } from './db.ts';
 import { panel, resources, power, command } from './panel.ts';
-import { shouldIdleStop } from './admission.ts';
+import { sessionHandoff } from './admission.ts';
+import { advancedProperties } from './property-fields.ts';
 import { playerCount, legacyPlayerCount } from './minecraft.ts';
-import { runtimeOf } from './catalog/routes.ts';
+import { runtimeHash, runtimeOf } from './catalog/routes.ts';
 import { processCatalogJob } from './catalog/jobs.ts';
+import { playerCommand } from './players.ts';
 import { admit } from './scheduler.ts';
 import { watchConsole, appendConsole, consoleLines, queryBedrockPlayers } from './events.ts';
 import { control } from './control.ts';
@@ -42,15 +45,24 @@ async function finish(id: string) {
     [id],
   );
 }
+function settingsPatch(actual: Record<string, unknown>) {
+  return {
+    ...Object.fromEntries(Object.keys(advancedProperties).map((key) => [key, null])),
+    ...actual,
+  };
+}
 async function prepare(s: any) {
+  const settings = typeof s.settings === 'string' ? JSON.parse(s.settings) : s.settings;
+  const mode =
+    runtimeOf(s).edition === 'java' && settings?.['online-mode'] === false ? 'offline' : 'online';
   const prepared = await execute(
     'sudo',
-    ['-n', '/usr/local/sbin/phirmy-world', 'prepare', s.engine_uuid, String(s.bedrock_port)],
-    { timeout: 30000, maxBuffer: 4096 },
+    ['-n', '/usr/local/sbin/phirmy-world', 'prepare', s.engine_uuid, s.bedrock_port + ':' + mode],
+    { timeout: 30000, maxBuffer: 32768 },
   );
-  const settings = JSON.parse(prepared.stdout);
+  const actual = JSON.parse(prepared.stdout);
   await exec('UPDATE servers SET settings=JSON_MERGE_PATCH(settings,?) WHERE id=?', [
-    JSON.stringify(settings),
+    JSON.stringify(settingsPatch(actual)),
     s.id,
   ]);
 }
@@ -69,11 +81,11 @@ async function reconcile() {
       const actual = await execute(
         'sudo',
         ['-n', '/usr/local/sbin/phirmy-world', 'properties', s.engine_uuid, '0'],
-        { timeout: 5000, maxBuffer: 8192 },
+        { timeout: 5000, maxBuffer: 32768 },
       );
       const parsed = JSON.parse(actual.stdout);
       await exec('UPDATE servers SET settings=JSON_MERGE_PATCH(settings,?) WHERE id=?', [
-        JSON.stringify(parsed),
+        JSON.stringify(settingsPatch(parsed)),
         s.id,
       ]);
       s.settings = {
@@ -122,11 +134,19 @@ async function reconcile() {
       if (s.state !== 'running' && runtimeOf(s).edition !== 'bedrock') {
         await command(s.engine_identifier, 'worldborder set 2000');
       }
-      const waiting = (await rows('SELECT server_id FROM queue_entries LIMIT 1')).length > 0;
-      const elapsed = s.started_at ? Date.now() - new Date(s.started_at).getTime() : 0;
-      if (shouldIdleStop(Date.now(), empty ? new Date(empty).getTime() : null, players))
-        await requestStop(s, 'idle');
-      else if (waiting && elapsed >= 6900000 && !s.stop_notice_at) {
+      const waiting =
+        (
+          await rows(
+            "SELECT q.server_id FROM queue_entries q JOIN operations o ON o.id=q.operation_id WHERE o.kind<>'provision' LIMIT 1",
+          )
+        ).length > 0;
+      const handoff = sessionHandoff(
+        Date.now(),
+        s.started_at ? new Date(s.started_at).getTime() : null,
+        s.stop_notice_at ? new Date(s.stop_notice_at).getTime() : null,
+        waiting,
+      );
+      if (handoff === 'warn') {
         await command(
           s.engine_identifier,
           'say [Phirmy] Your session ends in 5 minutes so another world can start.',
@@ -138,7 +158,11 @@ async function reconcile() {
           { world: s.name },
           'ending:' + s.id + ':' + new Date(s.started_at).toISOString(),
         );
-      } else if (waiting && elapsed >= 7200000) await requestStop(s, 'fairness');
+      } else if (handoff === 'stop') {
+        await requestStop(s, 'fairness');
+      } else if (!waiting && s.stop_notice_at) {
+        await exec('UPDATE servers SET stop_notice_at=NULL WHERE id=?', [s.id]);
+      }
     } else if (state === 'offline') {
       const engine = await panel('/servers/' + s.engine_id);
       if (engine?.attributes?.status === 'installing') continue;
@@ -146,7 +170,7 @@ async function reconcile() {
       const busy =
         (
           await rows(
-            "SELECT id FROM operations WHERE server_id=? AND status IN ('dispatched','failed')",
+            "SELECT id FROM operations WHERE server_id=? AND (status IN ('dispatched','failed') OR (kind='restart' AND status='pending'))",
             [s.id],
           )
         ).length > 0;
@@ -259,7 +283,64 @@ async function requestStop(s: any, reason: string) {
 async function processOperation(op: any) {
   const [s] = await rows('SELECT * FROM servers WHERE id=?', [op.server_id]);
   const payload = typeof op.payload === 'string' ? JSON.parse(op.payload) : op.payload;
-  if (['software', 'addon', 'config', 'rollback'].includes(op.kind)) {
+  if (op.kind === 'player') {
+    const current = await resources(s.engine_identifier);
+    if (current?.attributes.current_state !== 'running')
+      throw new Error('Player commands require a running server');
+    await command(s.engine_identifier, playerCommand(payload, runtimeOf(s).edition === 'bedrock'));
+    await finish(op.id);
+    return;
+  }
+  if (op.kind === 'restart') {
+    const current = await resources(s.engine_identifier);
+    if (!current) throw new Error('Engine state is unknown');
+    if (current.attributes.current_state !== 'offline') {
+      await power(
+        s.engine_identifier,
+        Date.now() - new Date(op.dispatched_at).getTime() > 90000 ? 'kill' : 'stop',
+      );
+      await exec("UPDATE servers SET state='stopping' WHERE id=?", [s.id]);
+      return;
+    }
+    await transaction(async (c) => {
+      await rows('SELECT id FROM nodes WHERE id=1 FOR UPDATE', [], c);
+      const [actual] = await rows('SELECT * FROM servers WHERE id=? FOR UPDATE', [s.id], c);
+      const [parent] = await rows(
+        'SELECT status FROM operations WHERE id=? FOR UPDATE',
+        [op.id],
+        c,
+      );
+      if (parent.status !== 'dispatched') return;
+      if (actual.desired === 'running') {
+        const id = randomUUID();
+        await exec(
+          "INSERT INTO operations(id,server_id,actor_id,kind,idempotency_key,payload) VALUES (?,?,?,'start',?,?)",
+          [
+            id,
+            s.id,
+            op.actor_id,
+            op.id + ':restart-start',
+            JSON.stringify({ restartParent: op.id }),
+          ],
+          c,
+        );
+        await exec('INSERT INTO queue_entries(server_id,operation_id) VALUES (?,?)', [s.id, id], c);
+        await exec(
+          "UPDATE servers SET reservation=FALSE,state='queued',players=NULL,memory_bytes=0,started_at=NULL,empty_since=NULL WHERE id=?",
+          [s.id],
+          c,
+        );
+      } else
+        await exec("UPDATE servers SET reservation=FALSE,state='offline' WHERE id=?", [s.id], c);
+      await exec(
+        "UPDATE operations SET status='done',finished_at=UTC_TIMESTAMP(3) WHERE id=?",
+        [op.id],
+        c,
+      );
+    });
+    return;
+  }
+  if (['software', 'addon', 'config', 'rollback', 'manage'].includes(op.kind)) {
     const result = await processCatalogJob(op, s, payload);
     if (result === 'done') {
       hydrated.delete(s.id);
@@ -305,11 +386,44 @@ async function processOperation(op: any) {
       [a.id, a.uuid, a.identifier, s.id],
     );
     if (a.status === 'installing') return;
+    if (a.status) throw new Error('Panel did not finish preparing the server');
     await prepare({ ...s, engine_uuid: a.uuid });
-    await exec("UPDATE servers SET state='offline',reservation=FALSE,last_error=NULL WHERE id=?", [
-      s.id,
-    ]);
-    await finish(op.id);
+    await transaction(async (c) => {
+      await rows('SELECT id FROM servers WHERE id=? FOR UPDATE', [s.id], c);
+      if (payload.runtime) {
+        const install = randomUUID();
+        await exec(
+          "INSERT INTO operations(id,server_id,actor_id,kind,idempotency_key,payload) VALUES (?,?,?,'software',?,?)",
+          [
+            install,
+            s.id,
+            op.actor_id,
+            'initial-software:' + op.id,
+            JSON.stringify({
+              runtime: payload.runtime,
+              worldPolicy: 'fresh',
+              expectedRuntime: runtimeHash(s),
+            }),
+          ],
+          c,
+        );
+        await exec(
+          'INSERT INTO queue_entries(server_id,operation_id) VALUES (?,?)',
+          [s.id, install],
+          c,
+        );
+      }
+      await exec(
+        "UPDATE servers SET state='offline',reservation=FALSE,last_error=NULL WHERE id=?",
+        [s.id],
+        c,
+      );
+      await exec(
+        "UPDATE operations SET status='done',error=NULL,finished_at=UTC_TIMESTAMP(3) WHERE id=?",
+        [op.id],
+        c,
+      );
+    });
     return;
   }
   if (op.kind === 'start') {
@@ -402,7 +516,11 @@ async function processOperation(op: any) {
     await finish(op.id);
     return;
   }
-  if (op.kind === 'settings') {
+  if (op.kind === 'settings' || op.kind === 'identity') {
+    if (op.kind === 'identity') {
+      const result = await processCatalogJob(op, s, { expectedRuntime: runtimeHash(s) });
+      if (result !== 'done') return;
+    }
     const current = await resources(s.engine_identifier);
     if (current?.attributes.current_state !== 'offline')
       throw new Error('Server must remain stopped for settings');
@@ -411,11 +529,18 @@ async function processOperation(op: any) {
       ['-n', '/usr/local/sbin/phirmy-world', 'settings', s.engine_uuid, JSON.stringify(payload)],
       { timeout: 15000 },
     );
-    await exec('UPDATE servers SET settings=JSON_MERGE_PATCH(settings,?) WHERE id=?', [
-      JSON.stringify(payload),
-      s.id,
-    ]);
-    await finish(op.id);
+    await transaction(async (c) => {
+      await exec(
+        'UPDATE servers SET settings=JSON_MERGE_PATCH(settings,?),reservation=IF(?,FALSE,reservation),last_error=NULL WHERE id=?',
+        [JSON.stringify(payload), op.kind === 'identity', s.id],
+        c,
+      );
+      await exec(
+        "UPDATE operations SET status='done',error=NULL,finished_at=UTC_TIMESTAMP(3) WHERE id=?",
+        [op.id],
+        c,
+      );
+    });
     return;
   }
   if (op.kind === 'command') {
@@ -542,7 +667,7 @@ while (!stopping) {
     await reconcile();
     // Dispatch controls that do not start a workload. Start/provision are only dispatched by admit().
     await exec(
-      "UPDATE operations SET status='dispatched',dispatched_at=UTC_TIMESTAMP(3) WHERE status='pending' AND kind NOT IN ('start','provision','backup','restore','software','addon','config','rollback')",
+      "UPDATE operations SET status='dispatched',dispatched_at=UTC_TIMESTAMP(3) WHERE status='pending' AND kind NOT IN ('start','provision','backup','restore','software','addon','config','rollback','manage','identity')",
     );
     for (const op of await rows(
       "SELECT * FROM operations WHERE status='dispatched' ORDER BY created_at LIMIT 20",
@@ -576,6 +701,7 @@ while (!stopping) {
     }
     await admit();
     await deliverNotifications();
+    await reconcileAddresses();
   } catch (error) {
     console.error(
       'Admission paused:',

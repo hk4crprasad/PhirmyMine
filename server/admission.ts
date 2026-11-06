@@ -16,10 +16,13 @@ export function canAdmit(c: Capacity, requestMiB = 2304): boolean {
     c.availableMiB >= requestMiB + 512
   );
 }
-export function shouldIdleStop(
+export function sessionHandoff(
   now: number,
-  emptySince: number | null,
-  players: number | null,
-): boolean {
-  return players === 0 && emptySince !== null && now - emptySince >= 600000;
+  startedAt: number | null,
+  warnedAt: number | null,
+  waiting: boolean,
+) {
+  if (!waiting || startedAt === null || now - startedAt < 115 * 60_000) return 'keep';
+  if (warnedAt === null) return 'warn';
+  return now - startedAt >= 120 * 60_000 && now - warnedAt >= 5 * 60_000 ? 'stop' : 'keep';
 }

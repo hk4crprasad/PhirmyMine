@@ -47,6 +47,8 @@ api.update(
         "PORT": "3100",
         "HOSTING_VERIFIED": "false",
         "CATALOG_VERIFIED": "false",
+        "MANAGEMENT_VERIFIED": "false",
+        "DNS_AUTOMATION": "true" if cfg.get("CLOUDFLARE_API_TOKEN") else "false",
         "INTERNAL_CONTROL_SECRET": cfg["INTERNAL_CONTROL_SECRET"],
         "NODE_ENV": "production",
     }
@@ -65,6 +67,8 @@ worker = {
     "NODE_ENV": "production",
     "INTERNAL_CONTROL_SECRET": cfg["INTERNAL_CONTROL_SECRET"],
 }
+if cfg.get("CLOUDFLARE_API_TOKEN"):
+    worker["CLOUDFLARE_API_TOKEN"] = cfg["CLOUDFLARE_API_TOKEN"]
 worker.update(
     {
         k: cfg[k]
@@ -96,7 +100,7 @@ envfile(
 # Only this specific program may elevate. It validates UUID/action/values and uses a fixed data root.
 sudo = Path("/etc/sudoers.d/phirmy-world")
 sudo.write_text(
-    "phirmy-worker ALL=(root) NOPASSWD: /usr/local/sbin/phirmy-world *, /usr/local/sbin/phirmy-artifacts *\n"
+    "phirmy-worker ALL=(root) NOPASSWD: /usr/local/sbin/phirmy-world *, /usr/local/sbin/phirmy-artifacts *, /usr/local/sbin/phirmy-management *\n"
 )
 sudo.chmod(0o440)
 subprocess.run(["visudo", "-cf", str(sudo)], check=True)

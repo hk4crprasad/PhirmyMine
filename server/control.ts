@@ -5,7 +5,9 @@ import { pipeline } from 'node:stream/promises';
 import { rows } from './db.ts';
 import { configurationHelper } from './catalog/files.ts';
 import { panel } from './panel.ts';
+import { managementRead, type ReadAction } from './management-helper.ts';
 let downloads = 0;
+let managementReads = 0;
 export const control = createServer(async (req, res) => {
   const expected = 'Bearer ' + (process.env.INTERNAL_CONTROL_SECRET || '');
   const actual = String(req.headers.authorization || '');
@@ -15,6 +17,39 @@ export const control = createServer(async (req, res) => {
     !timingSafeEqual(Buffer.from(actual), Buffer.from(expected))
   ) {
     res.writeHead(403).end();
+    return;
+  }
+  const management = /^\/manage\/(tree|document|players|worlds)\/([0-9a-f-]{36})(?:\?(.*))?$/.exec(
+    req.url || '',
+  );
+  if (req.method === 'GET' && management) {
+    if (managementReads >= 1) {
+      res.writeHead(429).end();
+      return;
+    }
+    managementReads++;
+    try {
+      const [server] = await rows(
+        'SELECT engine_uuid FROM servers WHERE id=? AND deleted_at IS NULL',
+        [management[2]],
+      );
+      if (!server?.engine_uuid) {
+        res.writeHead(404).end();
+        return;
+      }
+      const result = await managementRead(
+        management[1] as ReadAction,
+        server.engine_uuid,
+        new URLSearchParams(management[3] || '').get('path') || undefined,
+      );
+      res
+        .writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        .end(JSON.stringify(result));
+    } catch {
+      res.writeHead(400).end(JSON.stringify({ error: 'Game files are unavailable or protected' }));
+    } finally {
+      managementReads--;
+    }
     return;
   }
   const files = /^\/files\/([0-9a-f-]{36})(?:\?(.*))?$/.exec(req.url || '');

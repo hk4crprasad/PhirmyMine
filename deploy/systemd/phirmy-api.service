@@ -10,6 +10,7 @@ WorkingDirectory=/opt/phirmy
 ExecStart=/usr/local/bin/node --env-file=/etc/phirmy/api.env --import tsx server/main.ts
 Restart=always
 RestartSec=5
+TimeoutStopSec=20
 MemoryMax=256M
 CPUQuota=60%
 NoNewPrivileges=yes

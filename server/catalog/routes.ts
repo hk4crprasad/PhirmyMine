@@ -1,3 +1,5 @@
+import { managedBridgePath } from '../file-policy.ts';
+import { contentSorts, contentCategories } from './filters.ts';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -94,9 +96,12 @@ export function registerCatalog(
         .object({
           q: z.string().max(100).default(''),
           offset: z.coerce.number().int().min(0).max(10000).default(0),
+          sort: z.enum(contentSorts).optional(),
+          category: z.enum(contentCategories).optional(),
+          limit: z.coerce.number().int().min(1).max(20).optional(),
         })
         .parse(req.query);
-    return searchContent(runtimeOf(s), query.q, query.offset);
+    return searchContent(runtimeOf(s), query.q, query.offset, query);
   });
   app.get('/v1/servers/:id/addons/:project/versions', async (req) => {
     const s = await access.owned(req);
@@ -285,6 +290,7 @@ export function registerCatalog(
           .refine(
             (value) =>
               !value.includes('\\') &&
+              !managedBridgePath(value) &&
               !value.split('/').some((part) => part === '..' || part === '.') &&
               /\.(json|yml|yaml|toml|properties|txt|cfg|conf)$/i.test(value),
           ),

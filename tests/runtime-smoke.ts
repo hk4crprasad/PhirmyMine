@@ -139,7 +139,11 @@ try {
     method: 'POST',
     url: '/v1/servers',
     headers: headers(),
-    payload: { name: 'Phirmy Runtime Probe', acceptEula: true },
+    payload: {
+      name: 'Phirmy Runtime Probe',
+      addressSlug: 'probe-' + user.slice(0, 8),
+      acceptEula: true,
+    },
   });
   if (response.statusCode !== 202) throw new Error('Provisioning rejected: ' + response.body);
   id = response.json().id;

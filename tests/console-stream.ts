@@ -35,6 +35,17 @@ try {
   assert(previous?.id);
   await appendConsole(server, '[Probe] New startup output');
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
+  const preflight = await app.inject({
+    method: 'OPTIONS',
+    url: '/v1/servers/' + server + '/events',
+    headers: {
+      origin: config.dashboard,
+      'access-control-request-method': 'GET',
+      'access-control-request-headers': 'last-event-id',
+    },
+  });
+  assert.equal(preflight.statusCode, 204);
+  assert.match(String(preflight.headers['access-control-allow-headers']), /last-event-id/);
   cancel = new AbortController();
   const timeout = setTimeout(() => cancel?.abort(), 7000);
   const response = await fetch(address + '/v1/servers/' + server + '/events', {

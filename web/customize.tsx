@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  ShieldCheck,
   ArrowUpRight,
   Package,
   Download,
@@ -9,7 +10,17 @@ import {
   Check,
   Power,
   Trash2,
+  TrendingUp,
+  SlidersHorizontal,
+  X,
 } from 'lucide-react';
+import {
+  contentCategories,
+  contentSorts,
+  type ContentSort,
+  type ContentCategory,
+} from '../server/catalog/filters.ts';
+import { RuntimeCard, type RuntimeOption } from './runtime-card.tsx';
 type Server = {
   id: string;
   name: string;
@@ -25,7 +36,7 @@ type Props = {
 };
 const base = (server: Server) => '/v1/servers/' + server.id;
 export function SoftwarePage({ server, api, perform, busy }: Props) {
-  const [options, setOptions] = useState<any[]>([]),
+  const [options, setOptions] = useState<RuntimeOption[]>([]),
     [selected, setSelected] = useState(server.runtime.software),
     [versions, setVersions] = useState<string[]>([]),
     [version, setVersion] = useState(server.runtime.version),
@@ -125,19 +136,25 @@ export function SoftwarePage({ server, api, perform, busy }: Props) {
           </div>
         </div>
         {error && <div className="notice error">{error}</div>}
+        <ol className="install-steps" aria-label="Installation steps">
+          <li>
+            <span>1</span>Choose software
+          </li>
+          <li>
+            <span>2</span>Pick a version
+          </li>
+          <li>
+            <span>3</span>Review & install
+          </li>
+        </ol>
         <div className="software-grid">
           {options.map((option) => (
-            <button
+            <RuntimeCard
               key={option.id}
-              className={'software-choice ' + (selected === option.id ? 'selected' : '')}
-              onClick={() => setSelected(option.id)}
-            >
-              <span>
-                {option.name}
-                {selected === option.id && <Check size={16} />}
-              </span>
-              <small>{option.description}</small>
-            </button>
+              option={option}
+              selected={selected === option.id}
+              onSelect={() => setSelected(option.id)}
+            />
           ))}
         </div>
         <div className="property-grid version-fields">
@@ -180,7 +197,15 @@ export function SoftwarePage({ server, api, perform, busy }: Props) {
           </label>
         </div>
         <div className="change-review">
-          <h3>Review this change</h3>
+          <h3>
+            <ShieldCheck size={19} /> Review this change
+          </h3>
+          <p className="install-summary">
+            <strong>
+              {options.find((v) => v.id === selected)?.name || selected} {version}
+            </strong>
+            <span>{loading ? 'Loading compatible builds…' : 'Build / loader ' + build}</span>
+          </p>
           <p>
             We save an encrypted recovery checkpoint before changing files. Software changes remove
             installed mods/plugins and their configuration folders; install compatible releases
@@ -283,179 +308,517 @@ export function SoftwarePage({ server, api, perform, busy }: Props) {
     </>
   );
 }
-export function ContentPage({ server, api, perform, busy }: Props) {
-  const [query, setQuery] = useState(''),
-    [hits, setHits] = useState<any[]>([]),
-    [installed, setInstalled] = useState<any[]>([]),
-    [project, setProject] = useState<any>(null),
-    [versions, setVersions] = useState<any[]>([]),
-    [version, setVersion] = useState(''),
-    [plan, setPlan] = useState<any>(null),
-    [error, setError] = useState(''),
-    [loading, setLoading] = useState(false);
-  const load = () => api(base(server) + '/software').then((v) => setInstalled(v.installed));
+type CatalogProject = {
+  id: string;
+  title: string;
+  author: string;
+  description: string;
+  downloads: number;
+  icon?: string;
+};
+type ContentRelease = { id: string; name: string; type: string };
+type InstallPlan = {
+  id: string;
+  clientRequired: boolean;
+  warnings: string[];
+  packages: { projectId: string; name: string; version: string; clientRequired: boolean }[];
+};
+
+function ContentInstallReview({
+  server,
+  api,
+  perform,
+  project,
+  locked,
+  onClose,
+}: Pick<Props, 'server' | 'api' | 'perform'> & {
+  project: CatalogProject;
+  locked: boolean;
+  onClose: () => void;
+}) {
+  const endpoint = base(server) + '/addons';
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [versions, setVersions] = useState<ContentRelease[] | null>(null);
+  const [version, setVersion] = useState('');
+  const [versionsError, setVersionsError] = useState('');
+  const [review, setReview] = useState<{ version: string; plan?: InstallPlan; error?: string }>();
+  const [attempt, setAttempt] = useState(0);
+  const [installError, setInstallError] = useState('');
+
   useEffect(() => {
-    load().catch((e) => setError(e.message));
-  }, [server.operation?.id, server.state]);
-  const search = async () => {
-    setLoading(true);
-    setError('');
-    try {
-      setHits((await api(base(server) + '/addons/search?q=' + encodeURIComponent(query))).hits);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+  useEffect(() => {
+    let active = true;
+    api(endpoint + '/' + encodeURIComponent(project.id) + '/versions')
+      .then(({ versions: releases }: { versions: ContentRelease[] }) => {
+        if (!active) return;
+        setVersions(releases);
+        setVersion(
+          (releases.find((release) => release.type === 'release') ?? releases[0])?.id ?? '',
+        );
+      })
+      .catch((error: Error) => {
+        if (active) setVersionsError(error.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [api, endpoint, project.id]);
+  useEffect(() => {
+    if (!version) return;
+    let active = true;
+    api(endpoint + '/plan', 'POST', { versionId: version })
+      .then((plan: InstallPlan) => {
+        if (active) setReview({ version, plan });
+      })
+      .catch((error: Error) => {
+        if (active) setReview({ version, error: error.message });
+      });
+    return () => {
+      active = false;
+    };
+  }, [api, endpoint, version, attempt]);
+  const current = review?.version === version ? review : undefined;
+  const plan = current?.plan;
+  return (
+    <dialog
+      ref={dialog}
+      className="install-preview catalog-dialog"
+      aria-labelledby="install-title"
+      onCancel={onClose}
+    >
+      <div className="catalog-dialog-heading">
+        <div>
+          <p className="eyebrow">REVIEW INSTALLATION</p>
+          <h3 id="install-title">{project.title}</h3>
+        </div>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Close installation review"
+          onClick={onClose}
+        >
+          <X size={18} />
+        </button>
+      </div>
+      {versionsError ? (
+        <div className="notice error" role="alert">
+          {versionsError}
+        </div>
+      ) : !versions ? (
+        <p role="status">Looking up compatible releases…</p>
+      ) : !versions.length ? (
+        <p>No compatible releases are available for this server.</p>
+      ) : (
+        <>
+          <label>
+            Compatible release
+            <select
+              value={version}
+              onChange={(event) => {
+                setVersion(event.target.value);
+                setReview(undefined);
+                setInstallError('');
+              }}
+            >
+              {versions.map((release) => (
+                <option value={release.id} key={release.id}>
+                  {release.name} · {release.type}
+                </option>
+              ))}
+            </select>
+          </label>
+          {!current && <p role="status">Checking required dependencies…</p>}
+          {current?.error && (
+            <div className="notice error" role="alert">
+              {current.error}
+            </div>
+          )}
+          {plan && (
+            <>
+              <p>
+                {plan.packages.length > 1
+                  ? 'This release and its required dependencies'
+                  : 'This release has no additional packages to install.'}
+              </p>
+              <div className="dependency-list">
+                {plan.packages.map((addon) => (
+                  <div key={addon.projectId}>
+                    <Check size={14} aria-hidden="true" />
+                    <span>
+                      {addon.name}
+                      <small>
+                        {addon.version}
+                        {addon.clientRequired ? ' · required on clients too' : ''}
+                      </small>
+                    </span>
+                  </div>
+                ))}
+              </div>
+              {plan.clientRequired && (
+                <div className="notice">Players need matching client mods to join this server.</div>
+              )}
+              {plan.warnings.map((message, index) => (
+                <p key={index}>{message}</p>
+              ))}
+              {server.state !== 'offline' && <p>Stop the server before installing this release.</p>}
+              {server.operation && <p>Wait for the current server operation to finish.</p>}
+              <p>Phirmy saves a recovery checkpoint before installing.</p>
+              {installError && (
+                <div className="notice error" role="alert">
+                  {installError}
+                </div>
+              )}
+              <button
+                className="button"
+                disabled={locked}
+                onClick={() =>
+                  perform(async () => {
+                    setInstallError('');
+                    try {
+                      await api(endpoint + '/install', 'POST', { planId: plan.id });
+                    } catch (error) {
+                      setInstallError((error as Error).message);
+                      throw error;
+                    }
+                    onClose();
+                  }, project.title + ' installation queued.')
+                }
+              >
+                <Download size={15} /> Back up &amp; install
+              </button>
+            </>
+          )}
+          {current && (
+            <button
+              type="button"
+              className="text-button"
+              disabled={locked && !!plan}
+              onClick={() => {
+                setReview(undefined);
+                setInstallError('');
+                setAttempt((value) => value + 1);
+              }}
+            >
+              {plan ? 'Refresh compatibility check' : 'Retry compatibility check'}
+            </button>
+          )}
+        </>
+      )}
+    </dialog>
+  );
+}
+
+export function ContentPage({ server, api, perform, busy }: Props) {
+  const endpoint = base(server);
+  const [query, setQuery] = useState('');
+  const [request, setRequest] = useState<{
+    query: string;
+    offset: number;
+    sort: ContentSort;
+    category: ContentCategory | '';
+  }>({ query: '', offset: 0, sort: 'relevance', category: '' });
+  const [popular, setPopular] = useState<CatalogProject[]>([]);
+  const [catalog, setCatalog] = useState<{
+    request: typeof request;
+    hits?: CatalogProject[];
+    total?: number;
+    error?: string;
+  }>();
+  const [installed, setInstalled] = useState<any[] | null>(null);
+  const [installedError, setInstalledError] = useState('');
+  const [project, setProject] = useState<CatalogProject | null>(null);
+  const locked = busy || server.state !== 'offline' || !!server.operation;
+  const kind = ['crossplay', 'paper', 'purpur'].includes(server.runtime.software)
+    ? 'Plugins'
+    : 'Mods';
+  const supported = !['vanilla', 'bedrock'].includes(server.runtime.software);
+
+  useEffect(() => {
+    if (query.trim() === request.query) return;
+    const timer = window.setTimeout(
+      () => setRequest((current) => ({ ...current, query: query.trim(), offset: 0 })),
+      300,
+    );
+    return () => window.clearTimeout(timer);
+  }, [query, request.query]);
+  useEffect(() => {
+    if (!supported) return;
+    let active = true;
+    const params = new URLSearchParams({
+      q: request.query,
+      offset: String(request.offset),
+      sort: request.sort,
+    });
+    if (request.category) params.set('category', request.category);
+    api(endpoint + '/addons/search?' + params)
+      .then(({ hits, total_hits }) => {
+        if (active) setCatalog({ request, hits, total: total_hits });
+      })
+      .catch((error: Error) => {
+        if (active) setCatalog({ request, error: error.message });
+      });
+    return () => {
+      active = false;
+    };
+  }, [api, endpoint, request, supported]);
+  useEffect(() => {
+    if (!supported) return;
+    let active = true;
+    api(endpoint + '/addons/search?sort=downloads&limit=3')
+      .then(({ hits }) => {
+        if (active) setPopular(hits);
+      })
+      .catch(() => {
+        // Suggestions are optional; the regular catalog exposes its own errors and retry.
+      });
+    return () => {
+      active = false;
+    };
+  }, [api, endpoint, supported]);
+
+  useEffect(() => {
+    let active = true;
+    setInstalledError('');
+    api(endpoint + '/software')
+      .then((value) => {
+        if (active) setInstalled(value.installed);
+      })
+      .catch((error: Error) => {
+        if (active) setInstalledError(error.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [api, endpoint, server.operation?.id, server.state]);
+
+  const current =
+    catalog?.request === request && request.query === query.trim() ? catalog : undefined;
+  const hits = current?.hits ?? [];
+  const search = () => setRequest((current) => ({ ...current, query: query.trim(), offset: 0 }));
+  const showPopular =
+    !query.trim() && !request.category && request.offset === 0 && popular.length > 0;
+  const visibleHits = showPopular
+    ? hits.filter((item) => !popular.some((suggestion) => suggestion.id === item.id))
+    : hits;
+  const sortLabels: Record<ContentSort, string> = {
+    relevance: 'Best match',
+    downloads: 'Most downloaded',
+    newest: 'Newest',
+    updated: 'Recently updated',
   };
-  const select = async (p: any) => {
-    setProject(p);
-    setPlan(null);
-    setError('');
-    try {
-      const v = (await api(base(server) + '/addons/' + p.id + '/versions')).versions;
-      setVersions(v);
-      setVersion(v.find((v: any) => v.type === 'release')?.id || v[0]?.id || '');
-    } catch (e) {
-      setError((e as Error).message);
-    }
+  const renderProject = (item: CatalogProject) => {
+    const addon = installed?.find((value) => value.projectId === item.id);
+    return (
+      <article key={item.id}>
+        <div>
+          <div className="catalog-project">
+            <span className="catalog-project-icon">
+              <Package size={22} aria-hidden="true" />
+              {item.icon?.startsWith('https://cdn.modrinth.com/') && (
+                <img
+                  src={item.icon}
+                  alt=""
+                  loading="lazy"
+                  referrerPolicy="no-referrer"
+                  onError={(event) => {
+                    event.currentTarget.hidden = true;
+                  }}
+                />
+              )}
+            </span>
+            <div>
+              <h3>{item.title}</h3>
+              <small>
+                by {item.author} · {item.downloads.toLocaleString()} downloads
+              </small>
+            </div>
+          </div>
+          <p>{item.description}</p>
+        </div>
+        <button
+          className="button outline"
+          onClick={() => setProject(item)}
+          aria-label={`${addon ? 'Review update for' : 'Review install for'} ${item.title}`}
+        >
+          <Download size={15} aria-hidden="true" /> {addon ? 'Review update' : 'Review install'}
+        </button>
+      </article>
+    );
   };
-  const locked = busy || server.state !== 'offline' || !!server.operation,
-    kind = ['crossplay', 'paper', 'purpur'].includes(server.runtime.software) ? 'Plugins' : 'Mods';
   return (
     <>
-      <section className="panel">
+      <section className="panel content-catalog">
         <p className="eyebrow">BUILD ON YOUR WORLD</p>
         <h2>{kind}</h2>
-        <p>
-          Modrinth releases compatible with {server.runtime.software} {server.runtime.version}.
-          Required dependencies are checked before installation.
-        </p>
-        {['vanilla', 'bedrock'].includes(server.runtime.software) ? (
+        <p>Browse compatible projects and review the version and dependencies before installing.</p>
+        {!supported ? (
           <div className="notice">
             {server.runtime.software === 'vanilla'
               ? 'Choose Fabric, Forge or NeoForge for mods, or Paper/Purpur for plugins.'
-              : 'Native Bedrock uses behaviour and resource packs. Java mods and plugins cannot run on it.'}
+              : 'Native Bedrock uses behaviour and resource packs.'}
           </div>
         ) : (
-          <form
-            className="catalog-search"
-            onSubmit={(e) => {
-              e.preventDefault();
-              search();
-            }}
-          >
-            <input
-              type="search"
-              aria-label="Search mods or plugins"
-              placeholder={
-                kind === 'Plugins' ? 'Search plugins, e.g. LuckPerms' : 'Search mods, e.g. Lithium'
-              }
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            <button className="button" disabled={loading}>
-              <Search size={16} />
-              {loading ? 'Searching…' : 'Search'}
-            </button>
-          </form>
-        )}
-        {error && <div className="notice error">{error}</div>}
-        <div className="catalog-results">
-          {hits.map((item) => (
-            <article key={item.id}>
-              <div>
-                <h3>{item.title}</h3>
-                <small>
-                  by {item.author} · {Number(item.downloads).toLocaleString()} downloads
-                </small>
-                <p>{item.description}</p>
-              </div>
-              <button className="text-button" onClick={() => select(item)}>
-                View releases <ArrowUpRight size={14} />
-              </button>
-            </article>
-          ))}
-        </div>
-        {project && (
-          <div className="install-preview">
-            <h3>{project.title}</h3>
-            <label>
-              Compatible release
-              <select
-                value={version}
-                onChange={(e) => {
-                  setVersion(e.target.value);
-                  setPlan(null);
-                }}
-              >
-                {versions.map((v) => (
-                  <option value={v.id} key={v.id}>
-                    {v.name} · {v.type}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {!versions.length ? (
-              <p>No compatible server releases are available.</p>
-            ) : (
-              <button
-                className="button outline"
-                disabled={busy || !version}
-                onClick={() =>
-                  perform(
-                    async () =>
-                      setPlan(
-                        await api(base(server) + '/addons/plan', 'POST', { versionId: version }),
-                      ),
-                    'Compatibility checked.',
-                  )
-                }
-              >
-                Review dependencies
-              </button>
-            )}
-            {plan && (
-              <>
-                <div className="dependency-list">
-                  {plan.packages.map((p: any) => (
-                    <div key={p.projectId}>
-                      <Check size={14} />
-                      <span>
-                        {p.name}
-                        <small>
-                          {p.version}
-                          {p.clientRequired ? ' · required on clients too' : ''}
-                        </small>
-                      </span>
-                    </div>
-                  ))}
+          <>
+            <div className="catalog-context">
+              <span>
+                <Check size={14} aria-hidden="true" />{' '}
+                {server.runtime.software === 'crossplay'
+                  ? 'Paper crossplay'
+                  : server.runtime.software}{' '}
+                · {server.runtime.version}
+              </span>
+              <span>Modrinth</span>
+            </div>
+            <form
+              className="catalog-search content-filters"
+              onSubmit={(event) => {
+                event.preventDefault();
+                search();
+              }}
+            >
+              <label className="catalog-query">
+                Search {kind.toLowerCase()}
+                <div className="catalog-query-field">
+                  <Search size={17} aria-hidden="true" />
+                  <input
+                    type="search"
+                    placeholder={kind === 'Plugins' ? 'Try LuckPerms' : 'Try Lithium'}
+                    value={query}
+                    maxLength={100}
+                    onChange={(event) => setQuery(event.target.value)}
+                  />
                 </div>
-                {plan.clientRequired && (
-                  <div className="notice">
-                    Players need matching client mods to join this server.
-                  </div>
-                )}
-                {plan.warnings.map((message: string, i: number) => (
-                  <p key={i}>{message}</p>
-                ))}
-                <button
-                  className="button"
-                  disabled={locked}
-                  onClick={() =>
-                    perform(async () => {
-                      await api(base(server) + '/addons/install', 'POST', { planId: plan.id });
-                      setPlan(null);
-                    }, 'Content installation queued.')
+              </label>
+              <label>
+                Category
+                <select
+                  value={request.category}
+                  onChange={(event) =>
+                    setRequest({
+                      ...request,
+                      query: query.trim(),
+                      category: event.target.value as ContentCategory | '',
+                      offset: 0,
+                    })
                   }
                 >
-                  <Download size={15} />
-                  Back up & install {plan.packages.length} file
-                  {plan.packages.length === 1 ? '' : 's'}
+                  <option value="">All categories</option>
+                  {contentCategories.map((category) => (
+                    <option value={category} key={category}>
+                      {category.replaceAll('-', ' ')}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Sort by
+                <select
+                  value={request.sort}
+                  onChange={(event) =>
+                    setRequest({
+                      ...request,
+                      query: query.trim(),
+                      sort: event.target.value as ContentSort,
+                      offset: 0,
+                    })
+                  }
+                >
+                  {contentSorts.map((sort) => (
+                    <option key={sort} value={sort}>
+                      {sortLabels[sort]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {(query || request.category || request.sort !== 'relevance') && (
+                <button
+                  className="button outline"
+                  type="button"
+                  onClick={() => {
+                    setQuery('');
+                    setRequest({ query: '', category: '', sort: 'relevance', offset: 0 });
+                  }}
+                >
+                  <SlidersHorizontal size={15} aria-hidden="true" /> Reset
                 </button>
-              </>
+              )}
+            </form>
+            {showPopular && (
+              <section className="catalog-popular" aria-labelledby="catalog-popular-heading">
+                <div className="catalog-result-heading">
+                  <h3 id="catalog-popular-heading">
+                    <TrendingUp size={17} aria-hidden="true" /> Popular {kind.toLowerCase()}
+                  </h3>
+                  <small>Most downloaded for your server</small>
+                </div>
+                <div className="catalog-results">{popular.map(renderProject)}</div>
+              </section>
             )}
-          </div>
+            <div className="catalog-result-heading">
+              <h3>
+                {request.query || request.category
+                  ? 'Search results'
+                  : 'Browse ' + kind.toLowerCase()}
+              </h3>
+              <small role="status">
+                {!current
+                  ? 'Finding compatible projects…'
+                  : current.total !== undefined
+                    ? current.total.toLocaleString() + ' projects'
+                    : ''}
+              </small>
+            </div>
+            {current?.error && (
+              <div className="notice error" role="alert">
+                {current.error}{' '}
+                <button className="text-button" onClick={search}>
+                  Try again
+                </button>
+              </div>
+            )}
+            {current?.hits && !hits.length && (
+              <p>No compatible projects found. Try another search or clear the category filter.</p>
+            )}
+            <div className="catalog-results">{visibleHits.map(renderProject)}</div>
+            {current?.hits &&
+              (request.offset > 0 || request.offset + hits.length < (current.total ?? 0)) && (
+                <div className="row-actions catalog-pagination">
+                  <button
+                    className="button outline"
+                    disabled={request.offset === 0}
+                    onClick={() =>
+                      setRequest({ ...request, offset: Math.max(0, request.offset - 20) })
+                    }
+                  >
+                    Previous
+                  </button>
+                  <button
+                    className="button outline"
+                    disabled={
+                      request.offset + hits.length >= (current.total ?? 0) ||
+                      request.offset >= 10000
+                    }
+                    onClick={() => setRequest({ ...request, offset: request.offset + 20 })}
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            {project && (
+              <ContentInstallReview
+                server={server}
+                api={api}
+                perform={perform}
+                locked={locked}
+                project={project}
+                onClose={() => setProject(null)}
+              />
+            )}
+          </>
         )}
       </section>
       <section className="panel">
@@ -464,7 +827,13 @@ export function ContentPage({ server, api, perform, busy }: Props) {
           Stop the server to enable, disable, update or remove a project. Configuration files remain
           when its JAR is removed.
         </p>
-        {installed.length ? (
+        {installedError ? (
+          <div className="notice error" role="alert">
+            {installedError}
+          </div>
+        ) : !installed ? (
+          <p role="status">Loading installed projects…</p>
+        ) : installed.length ? (
           installed.map((addon) => (
             <div className="catalog-row" key={addon.projectId}>
               <div>

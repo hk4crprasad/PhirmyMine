@@ -49,7 +49,7 @@ Never mark an item complete solely because a source file exists. Record the evid
 - [x] Add bounded Modrinth modpack planning and configuration-file editing.
 - [x] Add consistent software/content/configuration pages and mobile browser checks.
 - [x] Verify SQL ownership boundaries, unsafe path rejection and root helper boundaries.
-- [ ] Finish real disposable runtime/content/modpack/checkpoint tests and enable the catalog gate.
+- [x] Finish real disposable runtime/content/modpack/checkpoint tests and enable the reviewed catalog gate.
 - [ ] Verify representative modded clients and long-running pack stability before expanding capacity.
 
 CurseForge stays disabled by user request. Hangar, Spiget, Spigot BuildTools and native Bedrock add-on catalogs remain future work, not hidden fallback downloads. Provider catalogs and installed files are version-specific; this VPS cannot run every modpack or guarantee every historical version.
