@@ -47,24 +47,27 @@ export async function admit(availableOverride?: number) {
           c,
         )
       ).length > 0;
-    if (
-      !canAdmit({
-        maintenance: !!(node.maintenance || node.backup_active),
-        maxSlots: node.max_slots,
-        poolMiB: node.memory_pool_mb,
-        reservations: Number(reserved.count),
-        reservedMiB: Number(reserved.memory),
-        availableMiB: available,
-        startInProgress: inProgress,
-      })
-    )
-      return;
     const [next] = await rows(
-      "SELECT o.*,s.state FROM queue_entries q JOIN operations o ON o.id=q.operation_id JOIN servers s ON s.id=q.server_id JOIN users u ON u.id=s.owner_id WHERE q.created_at<=UTC_TIMESTAMP(3) AND u.suspended=FALSE AND o.status='pending' AND o.kind<>'provision' AND s.deleted_at IS NULL ORDER BY q.created_at,q.server_id LIMIT 1 FOR UPDATE",
+      "SELECT o.id,q.server_id,s.memory_mb FROM queue_entries q JOIN operations o ON o.id=q.operation_id JOIN servers s ON s.id=q.server_id JOIN users u ON u.id=s.owner_id WHERE q.created_at<=UTC_TIMESTAMP(3) AND u.suspended=FALSE AND o.status='pending' AND o.kind<>'provision' AND s.deleted_at IS NULL ORDER BY q.created_at,q.server_id LIMIT 1 FOR UPDATE",
       [],
       c,
     );
     if (!next) return;
+    if (
+      !canAdmit(
+        {
+          maintenance: !!(node.maintenance || node.backup_active),
+          maxSlots: node.max_slots,
+          poolMiB: node.memory_pool_mb,
+          reservations: Number(reserved.count),
+          reservedMiB: Number(reserved.memory),
+          availableMiB: available,
+          startInProgress: inProgress,
+        },
+        Number(next.memory_mb),
+      )
+    )
+      return;
     await exec(
       "UPDATE operations SET status='dispatched',dispatched_at=UTC_TIMESTAMP(3) WHERE id=?",
       [next.id],

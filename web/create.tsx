@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { RuntimeArt, RuntimeCard, type RuntimeOption } from './runtime-card.tsx';
+import { GAME_MEMORY_MIB } from '../server/limits.ts';
 
 type Props = {
   api: (path: string, method?: string, body?: unknown) => Promise<any>;
@@ -165,7 +166,7 @@ export function CreateServerForm({ api, perform, busy, maintenance, onCreated }:
           <h2>Free beta server</h2>
           <ul>
             <li>
-              <MemoryStick size={16} /> 2,304 MiB RAM limit
+              <MemoryStick size={16} /> {GAME_MEMORY_MIB / 1024} GiB RAM limit
             </li>
             <li>
               <Cpu size={16} /> 1 vCPU

@@ -51,8 +51,17 @@ try {
   await mkdir(root + '/.cache');
   await mkdir(root + '/plugins');
   await writeFile(root + '/.phirmy/runtime.json', '{"edition":"java"}');
-  await writeFile(root + '/server.properties', 'motd=Files probe\n');
+  await writeFile(
+    root + '/server.properties',
+    'motd=Files probe\nmanagement-server-secret=fixture\n',
+  );
+  await writeFile(root + '/extra.yaml', 'custom: true\n');
+  await writeFile(root + '/user_jvm_args.txt', 'protected fixture');
+  await mkdir(root + '/plugins/Geyser-Spigot');
+  await writeFile(root + '/plugins/Geyser-Spigot/config.yml', 'protected: true');
   await writeFile(root + '/plugins/config.yml', 'enabled: true\n');
+  await writeFile(root + '/plugins/OldId12.jar.disabled', Buffer.from([0, 1, 2]));
+  await writeFile(root + '/plugins/README', 'A text file without an extension\n');
   await writeFile(root + '/plugins/.private.json', '{"private":true}');
   await writeFile(root + '/plugins/key.pem', 'private fixture');
   await writeFile(outside, 'outside fixture', { flag: 'wx' });
@@ -77,9 +86,19 @@ try {
     "INSERT INTO servers(id,owner_id,name,state,java_port,bedrock_port,engine_uuid) VALUES (?,?,?,'offline',?,?,?)",
     [id, owner, 'Virtual files reader', port, 19132 + port - 25565, id],
   );
+  await exec(
+    'INSERT INTO server_addons(server_id,project_id,version_id,metadata,enabled) VALUES (?,?,?,?,FALSE)',
+    [
+      id,
+      'OldId12',
+      'test',
+      JSON.stringify({ projectId: 'OldId12', name: 'Fixture Plugin', path: 'plugins/OldId12.jar' }),
+    ],
+  );
   let result = await get('/files/tree');
   assert.equal(result.status, 200);
   assert.deepEqual(result.data.entries.map((v: any) => v.name).sort(), [
+    'extra.yaml',
     'plugins',
     'server.properties',
   ]);
@@ -88,12 +107,24 @@ try {
   assert.equal(result.status, 200);
   assert.deepEqual(
     result.data.entries.map((v: any) => v.name),
-    ['config.yml'],
+    ['config.yml', 'OldId12.jar.disabled', 'README'],
   );
+  assert.deepEqual(result.data.entries[1].addon, {
+    projectId: 'OldId12',
+    name: 'Fixture Plugin',
+    enabled: false,
+  });
+  assert.equal(result.data.entries[1].editable, false);
+  assert.equal(result.data.entries[2].editable, true);
+  report.addonMetadata = true;
   report.hiddenFiltered = true;
   result = await get('/files/document?path=plugins%2Fconfig.yml');
   assert.equal(result.status, 200);
   assert.equal(result.data.content, 'enabled: true\n');
+  assert.equal(result.data.revision, createHash('sha256').update('enabled: true\n').digest('hex'));
+  result = await get('/files/document?path=extra.yaml');
+  assert.equal(result.status, 200);
+  assert.equal(result.data.content, 'custom: true\n');
   report.documentRead = true;
   result = await get('/files/tree', true);
   assert.equal(result.status, 404);
@@ -102,9 +133,19 @@ try {
     result = await get('/files/tree?' + new URLSearchParams({ path }));
     assert.equal(result.status, 400);
   }
-  result = await get('/files/document?path=plugins%2Flink.yml');
-  assert.equal(result.status, 400);
-  assert(!JSON.stringify(result.data).includes('outside fixture'));
+  for (const path of [
+    'plugins/link.yml',
+    'plugins/Geyser-Spigot/config.yml',
+    'user_jvm_args.txt',
+  ]) {
+    result = await get('/files/document?' + new URLSearchParams({ path }));
+    assert.equal(result.status, 400);
+    assert(!JSON.stringify(result.data).includes('fixture'));
+  }
+  result = await get('/files/document?path=server.properties');
+  assert.equal(result.status, 200);
+  assert.equal(result.data.control, 'options');
+  assert(!Object.hasOwn(result.data, 'content'));
   report.protectedPaths = true;
   report.helperSha256 = createHash('sha256')
     .update(await readFile('/usr/local/sbin/phirmy-management'))

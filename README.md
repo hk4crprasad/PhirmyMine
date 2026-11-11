@@ -26,4 +26,4 @@ The original applications have been backed up, downloaded, restored in a test Po
 
 ## Capacity
 
-Twelve stored servers, one per invited account. At most two admitted workloads, each with a 2,304 MiB cgroup limit, 1,536 MiB heap, one vCPU, six players, and two GiB disk quota. Installations count against capacity. Only one slot is enabled until representative load tests pass. The platform is free to players; Azure resources are paid by the operator.
+Twelve stored servers, one per invited account. At most two admitted workloads, each with a 3.5 GiB container limit, 2.75 GiB Java heap, one vCPU, six players, and two GiB disk quota. Installations count against capacity. Only one slot is enabled until representative load tests pass. Players use the platform for free. The operator pays for Azure resources.

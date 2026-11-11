@@ -10,31 +10,31 @@ import { properties } from '@codemirror/legacy-modes/mode/properties';
 import { toml } from '@codemirror/legacy-modes/mode/toml';
 import { tags } from '@lezer/highlight';
 
-export function fileLanguage(path: string) {
+function fileLanguage(path: string) {
   const extension = path.toLowerCase().split('.').pop();
   switch (extension) {
     case 'yml':
     case 'yaml':
-      return { label: 'YAML', support: yaml() };
+      return yaml();
     case 'json':
     case 'mcmeta':
-      return { label: 'JSON', support: json() };
+      return json();
     case 'json5':
     case 'jsonc':
     case 'snbt':
-      return { label: extension.toUpperCase(), support: json() };
+      return json();
     case 'xml':
-      return { label: 'XML', support: xml() };
+      return xml();
     case 'toml':
-      return { label: 'TOML', support: StreamLanguage.define(toml) };
+      return StreamLanguage.define(toml);
     case 'properties':
     case 'cfg':
     case 'conf':
     case 'lang':
     case 'ini':
-      return { label: 'Key–value', support: StreamLanguage.define(properties) };
+      return StreamLanguage.define(properties);
     default:
-      return { label: 'Plain text', support: [] };
+      return [];
   }
 }
 const theme = EditorView.theme(
@@ -94,18 +94,21 @@ export default function FileEditor({
   const root = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>(null);
   const callbacks = useRef({ onChange, onSave });
+  const initial = useRef(initialValue);
   const editable = useRef(new Compartment());
   callbacks.current = { onChange, onSave };
 
   useEffect(() => {
     if (!root.current) return;
+    // Let CodeMirror accept all clipboard line endings. Use the file's separator when saving.
+    const lineSeparator = initial.current.match(/\r\n?|\n/)?.[0] ?? '\n';
     const editor = new EditorView({
       parent: root.current,
       state: EditorState.create({
-        doc: initialValue,
+        doc: initial.current,
         extensions: [
           basicSetup,
-          fileLanguage(path).support,
+          fileLanguage(path),
           theme,
           colors,
           EditorView.contentAttributes.of({
@@ -123,7 +126,10 @@ export default function FileEditor({
             },
           ]),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) callbacks.current.onChange(update.state.doc.toString());
+            if (update.docChanged) {
+              const { doc } = update.state;
+              callbacks.current.onChange(doc.sliceString(0, doc.length, lineSeparator));
+            }
           }),
         ],
       }),
@@ -133,7 +139,7 @@ export default function FileEditor({
       view.current = null;
       editor.destroy();
     };
-  }, [path, initialValue]);
+  }, [path]);
 
   useEffect(() => {
     view.current?.dispatch({
@@ -142,7 +148,7 @@ export default function FileEditor({
         EditorView.editable.of(!readOnly),
       ]),
     });
-  }, [path, initialValue, readOnly]);
+  }, [path, readOnly]);
 
   return <div className="config-code-editor" ref={root} />;
 }

@@ -19,7 +19,7 @@ $location=Pterodactyl\Models\Location::firstOrCreate(['short'=>'azure-01'],['lon
 $node=Pterodactyl\Models\Node::where('name','node1')->first();
 if (!$node) $node=app(Pterodactyl\Services\Nodes\NodeCreationService::class)->handle([
     'name'=>'node1','location_id'=>$location->id,'fqdn'=>'node1.phirmy.com','scheme'=>'https','behind_proxy'=>true,
-    'public'=>false,'memory'=>4608,'memory_overallocate'=>500,'disk'=>24576,'disk_overallocate'=>0,
+    'public'=>false,'memory'=>7168,'memory_overallocate'=>500,'disk'=>24576,'disk_overallocate'=>0,
     'daemonBase'=>'/srv/phirmy-worlds','daemonSFTP'=>2022,'daemonListen'=>443,'upload_size'=>10,
 ]);
 for($i=0;$i<12;$i++)foreach([25565+$i,19132+$i] as $port) {
@@ -33,7 +33,7 @@ if(!$egg) {
       'uuid'=>(string)Illuminate\Support\Str::uuid(),'nest_id'=>$nest->id,'author'=>'support@phirmy.com',
       'name'=>'Phirmy Crossplay','description'=>'Managed Paper / Geyser / Floodgate, trusted host preparation, fixed resource policy.',
       'features'=>['eula'],'docker_images'=>['Java 25'=>'ghcr.io/pterodactyl/yolks@sha256:b49e026e9a1a7ea6be242d1dc8053c591e798f78e7c801bd23880e577cc81e89'],
-      'startup'=>'java -Xms256M -Xmx1536M -jar server.jar --nogui',
+      'startup'=>'java -Xms256M -Xmx2816M -jar server.jar --nogui',
       'config_files'=>json_encode(['server.properties'=>['parser'=>'properties','find'=>['server-ip'=>'0.0.0.0','server-port'=>'{{server.build.default.port}}']]]),
       'config_startup'=>json_encode(['done'=>')! For help, type']), 'config_logs'=>json_encode(['custom'=>false,'location'=>'logs/latest.log']),
       'config_stop'=>'stop','script_container'=>'ghcr.io/pterodactyl/installers:alpine','script_entry'=>'ash',

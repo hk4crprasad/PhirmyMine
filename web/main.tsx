@@ -42,7 +42,8 @@ import {
 import { createRoot } from 'react-dom/client';
 import './style.css';
 import { SoftwarePage, ContentPage, ModpacksPage, FilesPage } from './customize.tsx';
-import { AccessPage, FileBrowserPage, WorldsPage, PlayersPage } from './manage.tsx';
+import { AccessPage, FileBrowserPage, PlayersPage } from './manage.tsx';
+import { WorldsPage } from './worlds.tsx';
 const API = 'https://apic.phirmy.com';
 type Status = { maintenance: boolean; slots: number; active: number; queued: number };
 type Session = {
@@ -95,20 +96,25 @@ type Server = {
 };
 let csrf = '';
 async function api(path: string, method = 'GET', body?: unknown) {
+  const upload = body instanceof Blob;
   const response = await fetch(API + path, {
     method,
     credentials: 'include',
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(upload || path.endsWith('/files/live') ? 180000 : 15000),
     headers: {
       ...(method !== 'GET'
         ? {
-            'Content-Type': 'application/json',
+            'Content-Type': upload
+              ? path.endsWith('/worlds/upload')
+                ? 'application/zip'
+                : 'application/octet-stream'
+              : 'application/json',
             'X-CSRF-Token': csrf,
             'Idempotency-Key': crypto.randomUUID(),
           }
         : {}),
     },
-    body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
+    body: method === 'GET' ? undefined : upload ? body : JSON.stringify(body ?? {}),
   });
   let data: any;
   try {
@@ -920,6 +926,8 @@ function Dashboard() {
     [server, setServer] = useState<Server | null>(null),
     [servers, setServers] = useState<Server[]>([]),
     [tab, setTab] = useState('dashboard'),
+    [filePath, setFilePath] = useState(''),
+    [catalogQuery, setCatalogQuery] = useState(''),
     [error, setError] = useState(''),
     [message, setMessage] = useState(''),
     [busy, setBusy] = useState(false),
@@ -931,6 +939,10 @@ function Dashboard() {
     [consoleConnection, setConsoleConnection] = useState('connecting'),
     [consoleTransport, setConsoleTransport] = useState('websocket');
   const selectedServer = useRef(sessionStorage.getItem('phirmy-server') || '');
+  useEffect(() => {
+    if (tab !== 'files') setFilePath('');
+    if (tab !== 'addons') setCatalogQuery('');
+  }, [tab, server?.id]);
   useEffect(() => {
     if (message) {
       const timeout = setTimeout(() => setMessage(''), 6000);
@@ -1622,6 +1634,7 @@ function Dashboard() {
                   api={api}
                   perform={action}
                   busy={busy}
+                  initialQuery={catalogQuery}
                 />
               ) : tab === 'modpacks' ? (
                 <ModpacksPage
@@ -1639,6 +1652,7 @@ function Dashboard() {
                   perform={action}
                   busy={busy}
                   navigate={setTab}
+                  initialPath={filePath}
                 />
               ) : tab === 'worlds' ? (
                 <WorldsPage
@@ -1648,6 +1662,15 @@ function Dashboard() {
                   perform={action}
                   busy={busy}
                   navigate={setTab}
+                  openFiles={(path) => {
+                    setFilePath(path);
+                    setTab('files');
+                  }}
+                  openWorldEdit={() => {
+                    setCatalogQuery('WorldEdit');
+                    setTab('addons');
+                  }}
+                  apiOrigin={API}
                 />
               ) : tab === 'players' ? (
                 <PlayersPage

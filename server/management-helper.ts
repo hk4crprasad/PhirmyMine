@@ -1,12 +1,13 @@
 import { spawn } from 'node:child_process';
-export type ReadAction = 'tree' | 'document' | 'players' | 'worlds';
+export type ReadAction = 'tree' | 'document' | 'players' | 'worlds' | 'world';
 export async function managementRead(
   action: ReadAction,
   uuid: string,
   path?: string,
 ): Promise<any> {
   return new Promise((resolve, reject) => {
-    const child = spawn('sudo', ['-n', '/usr/local/sbin/phirmy-management', action, uuid], {
+    const command = ['tree', 'document'].includes(action) ? 'live-' + action : action;
+    const child = spawn('sudo', ['-n', '/usr/local/sbin/phirmy-management', command, uuid], {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let output = '';

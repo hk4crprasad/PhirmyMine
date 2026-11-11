@@ -3,9 +3,11 @@ import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { rows, exec, transaction } from '../db.ts';
 import { panel, resources } from '../panel.ts';
+import { JAVA_STARTUP } from '../limits.ts';
 import { appendConsole } from '../events.ts';
 import { runtimeOf, runtimeHash, parseJson, installed } from './routes.ts';
 import type { Runtime } from './software.ts';
+import { assertAddonAction, assertAddonPaths, type Addon } from './content.ts';
 const run = promisify(execFile);
 async function submit(server: string, operation: string, plan: any) {
   await new Promise<void>((resolve, reject) => {
@@ -25,7 +27,7 @@ async function submit(server: string, operation: string, plan: any) {
     child.stdin.end(JSON.stringify(plan));
   });
 }
-export async function configureEngine(server: any, runtime: Runtime) {
+export async function configureEngine(server: any, runtime: Runtime, forceWrapper = false) {
   const images = JSON.parse(await readFile('/etc/phirmy/runtime-images.json', 'utf8'));
   const image = images[String(runtime.java)];
   if (!image || !/^ghcr\.io\/pterodactyl\/yolks@sha256:[a-f0-9]{64}$/.test(image))
@@ -37,9 +39,7 @@ export async function configureEngine(server: any, runtime: Runtime) {
   if (!egg) throw new Error('Required software template is not installed');
   await panel('/servers/' + server.engine_id + '/startup', 'PATCH', {
     startup:
-      runtime.software === 'crossplay'
-        ? 'java -Xms256M -Xmx1536M -jar server.jar --nogui'
-        : 'bash .phirmy/launch.sh',
+      runtime.software === 'crossplay' && !forceWrapper ? JAVA_STARTUP : 'bash .phirmy/launch.sh',
     environment: {},
     egg,
     image,
@@ -81,25 +81,39 @@ export async function processCatalogJob(
     else if (op.kind === 'rollback') plan = { task: 'rollback', snapshot: payload.snapshot };
     else if (payload.action === 'install') {
       const current = await installed(s.id);
-      for (const item of payload.packages) {
+      const packages: Addon[] = payload.packages;
+      assertAddonPaths(packages, current);
+      for (const item of packages) {
         const conflict = current.find((v) => v.projectId === item.projectId);
         if (conflict && conflict.versionId !== item.versionId && item.projectId !== payload.root)
           throw new Error('A dependency changed while installation was queued');
       }
       plan = {
         task: 'addons',
-        files: payload.packages.flatMap((p: any) => p.files),
-        remove: payload.packages.flatMap((item: any) => {
+        files: packages.flatMap((item) => item.files),
+        replace: packages.flatMap((item) =>
+          current.some((old) => old.projectId === item.projectId && old.path === item.path)
+            ? [item.path]
+            : [],
+        ),
+        remove: packages.flatMap((item) => {
           const old = current.find((v) => v.projectId === item.projectId);
-          return old && old.path !== item.path
+          if (!old) return [];
+          return old.path !== item.path
             ? [old.path, old.path + '.disabled']
-            : [item.path + '.disabled'];
+            : [old.path + '.disabled'];
         }),
       };
     } else {
-      const current = (await installed(s.id)).find((v) => v.projectId === payload.addon.projectId);
-      if (!current || current.versionId !== payload.addon.versionId)
+      const addons = await installed(s.id);
+      const current = addons.find((v) => v.projectId === payload.addon.projectId);
+      if (
+        !current ||
+        current.versionId !== payload.addon.versionId ||
+        current.path !== payload.addon.path
+      )
         throw new Error('Installed content changed while request was queued');
+      assertAddonAction(payload.action, current, addons);
       const path = current.path;
       if (payload.action === 'remove')
         plan = { task: 'addons', files: [], remove: [path, path + '.disabled'] };
@@ -150,10 +164,18 @@ export async function processCatalogJob(
       "UPDATE operations SET status='failed',error=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?",
       [status.error || 'Install failed; use its recovery checkpoint', op.id],
     );
+    let message = status.snapshot
+      ? 'Content change failed. A recovery checkpoint is available.'
+      : 'Content change failed before a recovery checkpoint was saved. Review the operation before retrying.';
+    if (op.kind === 'manage' && payload.action === 'world.import') {
+      const reason = status.publicError ? ' ' + String(status.publicError) : '';
+      const recovery = status.snapshot
+        ? ' A recovery checkpoint is available.'
+        : ' A recovery checkpoint could not be saved.';
+      message = 'World import failed.' + reason + recovery;
+    }
     await exec('UPDATE servers SET reservation=FALSE,last_error=? WHERE id=?', [
-      status.snapshot
-        ? 'Content change failed. A recovery checkpoint is available.'
-        : 'Content change failed before a recovery checkpoint was saved. Review the operation before retrying.',
+      message.slice(0, 200),
       s.id,
     ]);
     return 'failed';
@@ -162,6 +184,9 @@ export async function processCatalogJob(
   if (op.kind === 'identity') return 'done';
   if (op.kind === 'software' || op.kind === 'rollback')
     await configureEngine(s, status.runtime || payload.runtime);
+  if (op.kind === 'manage' && payload.action === 'world.upgrade') {
+    await configureEngine(s, runtimeOf(s), true);
+  }
   await transaction(async (c) => {
     if (op.kind === 'software' || op.kind === 'rollback') {
       await exec(
@@ -186,6 +211,26 @@ export async function processCatalogJob(
           );
     } else if (op.kind === 'config' || op.kind === 'manage') {
       // The protected job atomically wrote the selected configuration file.
+      if (
+        op.kind === 'manage' &&
+        ['world.options', 'world.generate'].includes(payload.action) &&
+        status.settingsPatch
+      ) {
+        const patch: Record<string, unknown> = {};
+        for (const key of ['difficulty', 'gamemode', 'hardcore', 'generate-structures'])
+          if (key in status.settingsPatch) patch[key] = status.settingsPatch[key];
+        await exec(
+          'UPDATE servers SET settings=JSON_MERGE_PATCH(settings,?) WHERE id=?',
+          [JSON.stringify(patch), s.id],
+          c,
+        );
+      }
+      if (op.kind === 'manage' && payload.action === 'world.import')
+        await exec(
+          "UPDATE server_uploads SET state='used' WHERE id=? AND server_id=?",
+          [payload.data.uploadId, s.id],
+          c,
+        );
     } else if (payload.action === 'install') {
       for (const item of payload.packages)
         await exec(

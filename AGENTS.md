@@ -6,7 +6,7 @@ Build and deploy the invite-only beta of a public free Minecraft hosting service
 
 ## Fixed deployment facts
 
-- VPS: `hara@4.240.114.186`, private NIC `10.0.0.7`, Ubuntu 24.04, four vCPUs, 7,880 MiB usable RAM.
+- VPS: `hara@4.240.114.186`, private NIC `10.0.0.7`, Ubuntu 24.04, eight vCPUs, 32,036 MiB usable RAM.
 - SSH key location is provided by the user; never copy its contents into this repository.
 - `mine.phirmy.com`: landing; `appc.phirmy.com`: dashboard; `apic.phirmy.com`: API; `panel.phirmy.com`: Panel; `node1.phirmy.com`: Wings; `mc.phirmy.com`: game traffic.
 - The apex, `app.phirmy.com`, and `api.phirmy.com` are reserved and must not be modified.
@@ -21,7 +21,7 @@ Build and deploy the invite-only beta of a public free Minecraft hosting service
 - No durable data under Azure temporary `/mnt`. Worlds use persistent storage with filesystem quotas.
 - The custom API/worker never receive the Docker socket. Only Wings controls game containers.
 - All start paths, including restart/restore/retry, must pass through scheduler admission. Public users must not have Panel credentials.
-- At most two game workloads; 2,304 MiB actual container limit each, 1,536 MiB JVM heap, CPU 100%, six players, two GiB disk. Installers count as workloads. Start with one enabled slot until load testing passes.
+- At most two game workloads, each with a 3,584 MiB container limit, 2,816 MiB JVM heap, CPU 100%, six players, and two GiB disk. Installers count as workloads. Keep one slot enabled until load testing passes.
 - SQL is authoritative for operations and reservations. Never free a reservation until shutdown is confirmed. Unknown network results require reconciliation, not blind re-provisioning.
 - Separate requested and observed state. Failed player queries are unknown, not zero. Crash retries are bounded. Poll and reconcile after worker/host restarts before admission.
 - Users may select supported software/versions and install provider-resolved mods/plugins through checkpointed, scheduled operations, as explicitly requested on 2026-11-04. Installers execute only in limited Wings containers. Users cannot set arbitrary host startup/image/allocations or host paths.

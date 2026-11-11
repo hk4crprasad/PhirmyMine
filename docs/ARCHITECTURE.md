@@ -31,14 +31,14 @@ Invitations are single-use, email-bound, hashed at rest, and expire in seven day
 
 ## Resource model
 
-| Pool                                           |  MiB |
-| ---------------------------------------------- | ---: |
-| Two game workloads                             | 4608 |
-| API, worker, PHP, MariaDB, Redis, web services | 1536 |
-| OS, Docker, Wings                              | 1024 |
-| Headroom                                       |  712 |
+| Pool                                           |   MiB |
+| ---------------------------------------------- | ----: |
+| Two game workloads                             |  7168 |
+| API, worker, PHP, MariaDB, Redis, web services |  1536 |
+| OS, Docker, Wings                              |  1024 |
+| Unassigned host memory                         | 22308 |
 
-These are budgets, not extra installed RAM. Configure actual Wings overhead multiplier to 1.0 and keep JVM heap at 1536 MiB inside each 2304 MiB container. Installer resources must also be reserved. One install/start at a time, and no third workload. Admission additionally checks host available memory, filesystem free space, maintenance state, and fresh node observations. Memory pressure pauses admissions. Two slots are enabled only after load testing.
+Wings uses a memory multiplier of 1.0. Each 3,584 MiB game container leaves 768 MiB outside its 2,816 MiB Java heap. Installers reserve capacity and starts are serialized. Admission checks the queued workload's RAM, host available memory, filesystem free space, maintenance state, and node observations. The second slot requires load testing before activation.
 
 Each tenant has one stored server. Twelve two-GiB world reservations fit inside a 32-GiB bounded XFS filesystem on persistent OS storage, leaving filesystem headroom. Project/inode quotas are the hard per-tenant boundary; Wings directory accounting alone is insufficient. The filesystem must be mounted before Wings or quota helpers run. An unmounted data directory must never silently receive worlds on the root filesystem.
 

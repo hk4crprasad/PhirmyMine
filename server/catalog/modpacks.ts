@@ -3,6 +3,7 @@ import { unzipSync, strFromU8 } from 'fflate';
 import { createHash } from 'node:crypto';
 import { upstream, component, approvedUrl, boundedBody, type Artifact } from './http.ts';
 import { resolveRuntime } from './software.ts';
+import { JAVA_HEAP_MIB } from '../limits.ts';
 export async function searchPacks(query: string) {
   const result = await upstream(
     'https://api.modrinth.com/v2/search?' +
@@ -186,7 +187,7 @@ export async function resolvePack(versionId: string) {
     },
     warnings: [
       'A matching client modpack is normally required.',
-      'This server has a 1536 MiB Java heap. Large packs may fail to start.',
+      `This server has a ${JAVA_HEAP_MIB} MiB Java heap. Large packs may fail to start.`,
     ],
   };
 }

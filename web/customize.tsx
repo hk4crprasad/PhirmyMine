@@ -13,6 +13,7 @@ import {
   TrendingUp,
   SlidersHorizontal,
   X,
+  Upload,
 } from 'lucide-react';
 import {
   contentCategories,
@@ -21,9 +22,12 @@ import {
   type ContentCategory,
 } from '../server/catalog/filters.ts';
 import { RuntimeCard, type RuntimeOption } from './runtime-card.tsx';
+import { JAVA_HEAP_MIB } from '../server/limits.ts';
 type Server = {
   id: string;
   name: string;
+  isOwner?: boolean;
+  permissions?: string[];
   state: string;
   runtime: { software: string; version: string; build: string; edition: string };
   operation: any;
@@ -332,11 +336,12 @@ function ContentInstallReview({
   locked,
   onClose,
 }: Pick<Props, 'server' | 'api' | 'perform'> & {
-  project: CatalogProject;
   locked: boolean;
   onClose: () => void;
+  project: CatalogProject;
 }) {
   const endpoint = base(server) + '/addons';
+  const title = project.title;
   const dialog = useRef<HTMLDialogElement>(null);
   const [versions, setVersions] = useState<ContentRelease[] | null>(null);
   const [version, setVersion] = useState('');
@@ -366,7 +371,7 @@ function ContentInstallReview({
     return () => {
       active = false;
     };
-  }, [api, endpoint, project.id]);
+  }, [api, endpoint, project]);
   useEffect(() => {
     if (!version) return;
     let active = true;
@@ -393,7 +398,7 @@ function ContentInstallReview({
       <div className="catalog-dialog-heading">
         <div>
           <p className="eyebrow">REVIEW INSTALLATION</p>
-          <h3 id="install-title">{project.title}</h3>
+          <h3 id="install-title">{title}</h3>
         </div>
         <button
           type="button"
@@ -424,13 +429,14 @@ function ContentInstallReview({
                 setInstallError('');
               }}
             >
-              {versions.map((release) => (
+              {versions?.map((release) => (
                 <option value={release.id} key={release.id}>
                   {release.name} · {release.type}
                 </option>
               ))}
             </select>
           </label>
+
           {!current && <p role="status">Checking required dependencies…</p>}
           {current?.error && (
             <div className="notice error" role="alert">
@@ -485,7 +491,7 @@ function ContentInstallReview({
                       throw error;
                     }
                     onClose();
-                  }, project.title + ' installation queued.')
+                  }, title + ' installation queued.')
                 }
               >
                 <Download size={15} /> Back up &amp; install
@@ -512,15 +518,73 @@ function ContentInstallReview({
   );
 }
 
-export function ContentPage({ server, api, perform, busy }: Props) {
+function JarUpload({
+  server,
+  api,
+  perform,
+  busy,
+  directory,
+}: Props & { directory: 'mods' | 'plugins' }) {
+  const picker = useRef<HTMLInputElement>(null);
+  const [error, setError] = useState('');
+  return (
+    <>
+      <input
+        ref={picker}
+        type="file"
+        accept=".jar"
+        aria-label="Select a mod or plugin JAR"
+        hidden
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          if (!file) return;
+          if (!/\.jar$/i.test(file.name) || !file.size || file.size > 64 * 1024 * 1024) {
+            setError('Choose a JAR file up to 64 MiB.');
+            return;
+          }
+          setError('');
+          void perform(
+            async () => {
+              const params = new URLSearchParams({ path: directory + '/' + file.name });
+              await api(base(server) + '/files/upload?' + params, 'POST', file);
+            },
+            'Uploaded ' + file.name + ' to ' + directory + '/.',
+          );
+        }}
+      />
+      <button
+        type="button"
+        className="button outline"
+        disabled={busy}
+        onClick={() => picker.current?.click()}
+      >
+        <Upload size={16} aria-hidden="true" /> Upload {directory === 'mods' ? 'mod' : 'plugin'} JAR
+      </button>
+      {error && (
+        <p className="notice error" role="alert">
+          {error}
+        </p>
+      )}
+    </>
+  );
+}
+
+export function ContentPage({
+  server,
+  api,
+  perform,
+  busy,
+  initialQuery = '',
+}: Props & { initialQuery?: string }) {
   const endpoint = base(server);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialQuery);
   const [request, setRequest] = useState<{
     query: string;
     offset: number;
     sort: ContentSort;
     category: ContentCategory | '';
-  }>({ query: '', offset: 0, sort: 'relevance', category: '' });
+  }>({ query: initialQuery, offset: 0, sort: 'relevance', category: '' });
   const [popular, setPopular] = useState<CatalogProject[]>([]);
   const [catalog, setCatalog] = useState<{
     request: typeof request;
@@ -663,6 +727,15 @@ export function ContentPage({ server, api, perform, busy }: Props) {
           </div>
         ) : (
           <>
+            {(server.isOwner !== false || server.permissions?.includes('files')) && (
+              <JarUpload
+                server={server}
+                api={api}
+                perform={perform}
+                busy={busy}
+                directory={kind === 'Plugins' ? 'plugins' : 'mods'}
+              />
+            )}
             <div className="catalog-context">
               <span>
                 <Check size={14} aria-hidden="true" />{' '}
@@ -911,8 +984,8 @@ export function ModpacksPage({ server, api, perform, busy }: Props) {
         start with a fresh world after a recovery checkpoint.
       </p>
       <div className="notice">
-        This plan has a 1536 MiB Java heap and 2 GiB disk. Choose small packs; a catalog listing
-        does not mean a large pack will fit.
+        This plan has a {JAVA_HEAP_MIB / 1024} GiB Java heap and 2 GiB disk. Choose small packs; a
+        catalog listing does not mean a large pack will fit.
       </div>
       <form
         className="catalog-search"

@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { config } from './config.ts';
+import { JAVA_STARTUP } from './limits.ts';
 import { db, rows, exec, transaction } from './db.ts';
 import { panel, resources, power, command } from './panel.ts';
 import { sessionHandoff } from './admission.ts';
@@ -370,12 +371,12 @@ async function processOperation(op: any) {
         egg: config.egg,
         docker_image:
           'ghcr.io/pterodactyl/yolks@sha256:b49e026e9a1a7ea6be242d1dc8053c591e798f78e7c801bd23880e577cc81e89',
-        startup: 'java -Xms256M -Xmx1536M -jar server.jar --nogui',
+        startup: JAVA_STARTUP,
         environment: {},
         skip_scripts: true,
         start_on_completion: false,
         oom_disabled: false,
-        limits: { memory: 2304, swap: 0, disk: 2048, io: 500, cpu: 100 },
+        limits: { memory: s.memory_mb, swap: 0, disk: 2048, io: 500, cpu: 100 },
         feature_limits: { databases: 0, allocations: 1, backups: 2 },
         allocation: { default: java, additional: [bedrock] },
       });

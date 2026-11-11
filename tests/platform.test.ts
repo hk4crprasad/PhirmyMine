@@ -7,6 +7,7 @@ import { db, exec, rows } from '../server/db.ts';
 import { config } from '../server/config.ts';
 import { admit } from '../server/scheduler.ts';
 import { canAdmit, sessionHandoff } from '../server/admission.ts';
+import { GAME_MEMORY_MIB } from '../server/limits.ts';
 if (config.db.database !== 'phirmy_test')
   throw new Error('Tests require the isolated phirmy_test database');
 const app = makeApp({ testing: true });
@@ -52,7 +53,8 @@ beforeEach(async () => {
   ])
     await exec('DELETE FROM ' + table);
   await exec(
-    'UPDATE nodes SET maintenance=FALSE,backup_active=FALSE,max_slots=2,memory_pool_mb=4608 WHERE id=1',
+    'UPDATE nodes SET maintenance=FALSE,backup_active=FALSE,max_slots=2,memory_pool_mb=? WHERE id=1',
+    [2 * GAME_MEMORY_MIB],
   );
   for (const [id, raw, name] of [
     [a, rawA, 'Alice'],
@@ -327,10 +329,12 @@ test('SQL admission serializes startups and never exceeds slot/memory reservatio
   await Promise.all(Array.from({ length: 15 }, () => admit(8000)));
   assert.equal((await rows('SELECT id FROM servers WHERE reservation=TRUE')).length, 1);
   await exec("UPDATE operations SET status='done' WHERE status='dispatched'");
+  await admit(4095);
+  assert.equal((await rows('SELECT id FROM servers WHERE reservation=TRUE')).length, 1);
   await Promise.all(Array.from({ length: 15 }, () => admit(8000)));
   assert.equal((await rows('SELECT id FROM servers WHERE reservation=TRUE')).length, 2);
   const [total] = await rows('SELECT SUM(memory_mb) AS n FROM servers WHERE reservation=TRUE');
-  assert.equal(Number(total.n), 4608);
+  assert.equal(Number(total.n), 2 * GAME_MEMORY_MIB);
   await exec('UPDATE nodes SET maintenance=TRUE WHERE id=1');
   await admit(8000);
   assert.equal((await rows('SELECT id FROM servers WHERE reservation=TRUE')).length, 2);
@@ -374,9 +378,9 @@ test('unknown or failed workloads retain capacity and session handoff respects t
   const base = {
     maintenance: false,
     maxSlots: 2,
-    poolMiB: 4608,
+    poolMiB: 2 * GAME_MEMORY_MIB,
     reservations: 2,
-    reservedMiB: 4608,
+    reservedMiB: 2 * GAME_MEMORY_MIB,
     availableMiB: 8000,
     startInProgress: false,
   };
@@ -616,6 +620,7 @@ test('configuration paths and invalid JSON cannot enqueue protected file writes'
   for (const payload of [
     { path: 'plugins/../../server.properties', content: 'online-mode=false' },
     { path: 'plugins/Bad/start.sh', content: 'exit 0' },
+    { path: 'plugins/Geyser-Spigot/config.yml', content: 'auth-type: offline' },
     { path: 'config/test.json', content: '{' },
     { path: 'config/test.txt', content: 'bad\u0000' },
   ]) {
@@ -762,6 +767,9 @@ test('new file/world/player routes enforce membership and reject unsafe writes b
     '.phirmy/launch.sh',
     'plugins/plugin.jar',
     'config/../startup.sh',
+    'user_jvm_args.txt',
+    'plugins/floodgate/config.yml',
+    'libraries/launcher.yaml',
   ])
     assert.equal(
       (
@@ -775,26 +783,246 @@ test('new file/world/player routes enforce membership and reject unsafe writes b
       400,
       path,
     );
-  assert.equal(
-    (
-      await app.inject({
-        method: 'POST',
-        url: '/v1/servers/' + id + '/files/operate',
-        headers: headers(),
-        payload: { action: 'file.write', path: 'config/example.json', content: 'bad JSON' },
-      })
-    ).statusCode,
-    400,
-  );
   assert.equal((await rows('SELECT id FROM operations')).length, 0);
   const op = await app.inject({
     method: 'POST',
     url: '/v1/servers/' + id + '/files/operate',
     headers: headers(),
-    payload: { action: 'file.write', path: 'bukkit.yml', content: 'settings: {}\n' },
+    payload: {
+      action: 'file.write',
+      path: 'custom/example.json',
+      content: 'unfinished JSON is allowed',
+      expected: 'a'.repeat(64),
+    },
   });
   assert.equal(op.statusCode, 202, op.body);
   const [operation] = await rows('SELECT kind,status FROM operations');
+  assert.equal(operation.kind, 'manage');
+  assert.equal(operation.status, 'pending');
+  assert.equal((await rows('SELECT server_id FROM queue_entries')).length, 1);
+});
+test('world actions preserve ownership, offline admission and idempotency', async () => {
+  const id = await server();
+  const url = '/v1/servers/' + id + '/worlds/action';
+  const payload = { action: 'reset', path: 'world_nether', confirmName: 'Test world' };
+  assert.equal(
+    (await app.inject({ method: 'POST', url, headers: headers(rawB), payload })).statusCode,
+    404,
+  );
+  assert.equal(
+    (
+      await app.inject({
+        method: 'POST',
+        url,
+        headers: headers(),
+        payload: { ...payload, confirmName: 'wrong' },
+      })
+    ).statusCode,
+    400,
+  );
+  await exec("UPDATE servers SET state='running',reservation=TRUE WHERE id=?", [id]);
+  assert.equal(
+    (await app.inject({ method: 'POST', url, headers: headers(), payload })).statusCode,
+    409,
+  );
+  await exec("UPDATE servers SET state='offline',reservation=FALSE WHERE id=?", [id]);
+  const repeated = headers();
+  const first = await app.inject({ method: 'POST', url, headers: repeated, payload });
+  assert.equal(first.statusCode, 202, first.body);
+  const again = await app.inject({ method: 'POST', url, headers: repeated, payload });
+  assert.equal(again.json().operationId, first.json().operationId);
+  const [op] = await rows('SELECT payload FROM operations WHERE id=?', [first.json().operationId]);
+  assert.equal(
+    (typeof op.payload === 'string' ? JSON.parse(op.payload) : op.payload).action,
+    'world.reset',
+  );
+  assert.equal(
+    (await rows('SELECT operation_id FROM queue_entries WHERE server_id=?', [id])).length,
+    1,
+  );
+});
+test('world options keep long seeds as strings and queue typed gamerules', async () => {
+  const id = await server();
+  const url = '/v1/servers/' + id + '/worlds/options';
+  const payload = {
+    path: 'world',
+    revision: 'a'.repeat(64),
+    seed: '-3252910481865571338',
+    rules: { 'minecraft:keep_inventory': 'true' },
+  };
+  for (const seed of ['9223372036854775808', 'seed\nserver-port=1234'])
+    assert.equal(
+      (await app.inject({ method: 'POST', url, headers: headers(), payload: { ...payload, seed } }))
+        .statusCode,
+      400,
+    );
+  const response = await app.inject({ method: 'POST', url, headers: headers(), payload });
+  assert.equal(response.statusCode, 202, response.body);
+  const [op] = await rows('SELECT payload FROM operations WHERE id=?', [
+    response.json().operationId,
+  ]);
+  assert.equal(
+    (typeof op.payload === 'string' ? JSON.parse(op.payload) : op.payload).data.seed,
+    payload.seed,
+  );
+});
+test('world uploads and export downloads cannot be claimed by another account', async () => {
+  const id = await server();
+  const uploadId = randomUUID();
+  await exec(
+    "INSERT INTO server_uploads(id,server_id,user_id,kind,filename,state,sha256,expires_at) VALUES (?,?,?,'world','world.zip','ready',?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 1 DAY))",
+    [uploadId, id, b, 'a'.repeat(64)],
+  );
+  const response = await app.inject({
+    method: 'POST',
+    url: '/v1/servers/' + id + '/worlds/import',
+    headers: headers(),
+    payload: { uploadId, confirmName: 'Test world' },
+  });
+  assert.equal(response.statusCode, 404);
+  const unknownExport = await app.inject({
+    method: 'GET',
+    url: '/v1/servers/' + id + '/worlds/exports/' + randomUUID(),
+    headers: headers(rawB),
+  });
+  assert.equal(unknownExport.statusCode, 404);
+  const upload = await app.inject({
+    method: 'POST',
+    url: '/v1/servers/' + id + '/worlds/upload',
+    headers: { ...headers(rawB), 'content-type': 'application/zip' },
+    payload: Buffer.alloc(32),
+  });
+  assert.equal(upload.statusCode, 404);
+});
+test('a completed world import can be replayed but its upload cannot be reused', async () => {
+  const id = await server();
+  const uploadId = randomUUID();
+  await exec(
+    "INSERT INTO server_uploads(id,server_id,user_id,kind,filename,state,sha256,expires_at) VALUES (?,?,?,'world','world.zip','ready',?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 1 DAY))",
+    [uploadId, id, a, 'a'.repeat(64)],
+  );
+  const request = {
+    method: 'POST' as const,
+    url: '/v1/servers/' + id + '/worlds/import',
+    headers: headers(),
+    payload: { uploadId, confirmName: 'Test world' },
+  };
+  const first = await app.inject(request);
+  assert.equal(first.statusCode, 202, first.body);
+  await exec("UPDATE server_uploads SET state='used' WHERE id=?", [uploadId]);
+  const replay = await app.inject(request);
+  assert.equal(replay.statusCode, 202, replay.body);
+  assert.equal(replay.json().operationId, first.json().operationId);
+  assert.equal((await app.inject({ ...request, headers: headers() })).statusCode, 404);
+});
+test('world imports persist the selected destination and reject changing it on replay', async () => {
+  const id = await server();
+  const uploadId = randomUUID();
+  await exec(
+    "INSERT INTO server_uploads(id,server_id,user_id,kind,filename,state,sha256,expires_at) VALUES (?,?,?,'world','world.zip','ready',?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 1 DAY))",
+    [uploadId, id, a, 'a'.repeat(64)],
+  );
+  const request = {
+    method: 'POST' as const,
+    url: '/v1/servers/' + id + '/worlds/import',
+    headers: headers(),
+  };
+  const payload = { uploadId, confirmName: 'Test world' };
+  const invalid = await app.inject({
+    ...request,
+    payload: { ...payload, target: { kind: 'dimension', id: 'mod:../other' } },
+  });
+  assert.equal(invalid.statusCode, 400, invalid.body);
+  const target = { kind: 'dimension', id: 'minecraft:the_nether' };
+  const first = await app.inject({ ...request, payload: { ...payload, target } });
+  assert.equal(first.statusCode, 202, first.body);
+  const [operation] = await rows('SELECT payload FROM operations WHERE id=?', [
+    first.json().operationId,
+  ]);
+  const recorded =
+    typeof operation.payload === 'string' ? JSON.parse(operation.payload) : operation.payload;
+  assert.deepEqual(recorded.data.target, target);
+  const changed = await app.inject({
+    ...request,
+    payload: { ...payload, target: { kind: 'dimension', id: 'minecraft:the_end' } },
+  });
+  assert.equal(changed.statusCode, 409, changed.body);
+});
+test('Files cannot bypass tracked add-on dependencies and catalog removal is idempotent', async () => {
+  const id = await server();
+  const base = '/v1/servers/' + id;
+  const addon = {
+    projectId: 'tracked',
+    versionId: 'v1',
+    path: 'plugins/old-id.jar',
+    dependencies: [],
+  };
+  const dependent = {
+    ...addon,
+    projectId: 'dependent',
+    path: 'plugins/dependent.jar',
+    dependencies: ['tracked'],
+  };
+  for (const item of [addon, dependent])
+    await exec(
+      'INSERT INTO server_addons(server_id,project_id,version_id,metadata,enabled) VALUES (?,?,?,?,TRUE)',
+      [id, item.projectId, item.versionId, JSON.stringify(item)],
+    );
+  const removeHeaders = headers();
+  const remove = () =>
+    app.inject({
+      method: 'POST',
+      url: base + '/addons/manage',
+      headers: removeHeaders,
+      payload: { projectId: addon.projectId, action: 'remove' },
+    });
+  assert.match((await remove()).json().error, /requires this dependency/);
+  for (const path of [addon.path, addon.path + '.disabled']) {
+    const raw = await app.inject({
+      method: 'POST',
+      url: base + '/files/operate',
+      headers: headers(),
+      payload: { action: 'file.delete', path },
+    });
+    assert.equal(raw.statusCode, 409, raw.body);
+  }
+  await exec('DELETE FROM server_addons WHERE server_id=? AND project_id=?', [
+    id,
+    dependent.projectId,
+  ]);
+  const queued = await remove();
+  assert.equal(queued.statusCode, 202, queued.body);
+  await exec('DELETE FROM server_addons WHERE server_id=? AND project_id=?', [id, addon.projectId]);
+  assert.deepEqual((await remove()).json(), queued.json());
+  assert.equal((await rows('SELECT id FROM operations')).length, 1);
+});
+test('asset uploads require file access and a valid destination before entering the queue', async () => {
+  const id = await server();
+  const url = '/v1/servers/' + id + '/files/operate';
+  const payload = { action: 'file.upload', path: 'config/icon.png', base64: 'iVBORw0KGgo=' };
+  assert.equal(
+    (await app.inject({ method: 'POST', url, headers: headers(rawB), payload })).statusCode,
+    404,
+  );
+  for (const invalid of [
+    { path: 'mods/example.jar' },
+    { path: 'plugins/Geyser-Spigot/icon.png' },
+    { path: 'config/../image.png' },
+    { path: 'config/archive.zip' },
+    { base64: 'invalid$' },
+  ]) {
+    const response = await app.inject({
+      method: 'POST',
+      url,
+      headers: headers(),
+      payload: { ...payload, ...invalid },
+    });
+    assert.equal(response.statusCode, 400, response.body);
+  }
+  const response = await app.inject({ method: 'POST', url, headers: headers(), payload });
+  assert.equal(response.statusCode, 202, response.body);
+  const [operation] = await rows('SELECT id,kind,status FROM operations');
+  assert.equal(operation.id, response.json().operationId);
   assert.equal(operation.kind, 'manage');
   assert.equal(operation.status, 'pending');
   assert.equal((await rows('SELECT server_id FROM queue_entries')).length, 1);

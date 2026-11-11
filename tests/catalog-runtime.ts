@@ -7,6 +7,7 @@ import { db, rows, exec } from '../server/db.ts';
 import { makeApp, hash } from '../server/app.ts';
 import { config } from '../server/config.ts';
 import { builds, versions } from '../server/catalog/software.ts';
+import { GAME_MEMORY_MIB, JAVA_HEAP_MIB } from '../server/limits.ts';
 const run = promisify(execFile);
 if (
   process.getuid?.() !== 0 ||
@@ -158,15 +159,22 @@ try {
     if (s.state !== 'running') throw new Error('Server never became ready');
     const [container] = JSON.parse((await run('docker', ['inspect', s.engine_uuid])).stdout);
     if (
-      container.HostConfig.Memory !== 2304 * 1024 * 1024 ||
+      container.HostConfig.Memory !== GAME_MEMORY_MIB * 1024 * 1024 ||
       container.HostConfig.PidsLimit !== 256
     )
       throw new Error('Runtime limits changed');
+    if (software !== 'bedrock') {
+      const processes = await run('docker', ['top', s.engine_uuid, '-eo', 'pid,args']);
+      if (!processes.stdout.includes(`-Xmx${JAVA_HEAP_MIB}M `))
+        throw new Error('Java heap differs from policy');
+    }
     const result: any = {
       software,
       version,
       build,
       ready: true,
+      memoryLimitMiB: container.HostConfig.Memory / 1024 / 1024,
+      javaHeapMiB: software === 'bedrock' ? null : JAVA_HEAP_MIB,
       javaImage: container.Config.Image,
       players: s.players,
     };

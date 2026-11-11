@@ -1,4 +1,11 @@
-import { editablePath } from './file-policy.ts';
+import {
+  assetUploadLimit,
+  assetUploadPath,
+  editablePath,
+  isJarPath,
+  removableFilePath,
+  removableFolderPath,
+} from './file-policy.ts';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
@@ -8,6 +15,9 @@ import { capabilities } from './access.ts';
 import { consoleLines } from './events.ts';
 import { isIP } from 'node:net';
 import { javaProfile } from './players.ts';
+import { installed, runtimeHash } from './catalog/routes.ts';
+import { registerLiveFiles } from './live-files.ts';
+import { registerWorldTransfers } from './world-transfers.ts';
 export type ManagementAccess = {
   owned: (req: FastifyRequest) => Promise<any>;
   user: (req: FastifyRequest) => any;
@@ -37,7 +47,27 @@ export function registerManagement(app: FastifyInstance, access: ManagementAcces
     if (response.status === 404)
       reject(409, 'Server files are still being prepared. Please try again shortly.');
     if (!response.ok) reject(400, 'This location is unavailable or protected');
-    return response.json();
+    const data = (await response.json()) as {
+      entries?: { path: string; directory: boolean }[];
+    };
+    if (action !== 'tree' || !data.entries || (path !== 'mods' && path !== 'plugins')) return data;
+    const addons = new Map(
+      (await installed(s.id)).flatMap((addon) =>
+        [addon.path, addon.path + '.disabled'].map((name) => [name, addon] as const),
+      ),
+    );
+    return {
+      ...data,
+      entries: data.entries.map((entry) => {
+        const addon = entry.directory ? undefined : addons.get(entry.path);
+        return addon
+          ? {
+              ...entry,
+              addon: { projectId: addon.projectId, name: addon.name, enabled: addon.enabled },
+            }
+          : entry;
+      }),
+    };
   }
   app.get('/v1/servers/:id/files/tree', async (req) =>
     readGame(
@@ -60,7 +90,118 @@ export function registerManagement(app: FastifyInstance, access: ManagementAcces
         .parse((req.query as any).path),
     ),
   );
-  app.get('/v1/servers/:id/worlds', async (req) => readGame(req, 'worlds'));
+  registerLiveFiles(app, access);
+  registerWorldTransfers(app, access);
+  app.get('/v1/servers/:id/worlds', async (req) => {
+    const s = await access.owned(req);
+    return {
+      ...(await readGame(req, 'worlds')),
+      uploads: await rows(
+        "SELECT id,bytes,created_at FROM server_uploads WHERE server_id=? AND user_id=? AND state='ready' AND kind='world' AND expires_at>UTC_TIMESTAMP(3) ORDER BY created_at DESC",
+        [s.id, access.user(req).id],
+      ),
+      exports: await rows(
+        "SELECT id,status,error,created_at FROM operations WHERE server_id=? AND kind='manage' AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.action'))='world.export' AND created_at>DATE_SUB(UTC_TIMESTAMP(3),INTERVAL 1 DAY) ORDER BY created_at DESC LIMIT 3",
+        [s.id],
+      ),
+    };
+  });
+  app.get('/v1/servers/:id/worlds/options', async (req) =>
+    readGame(
+      req,
+      'world',
+      z
+        .string()
+        .min(1)
+        .max(180)
+        .parse((req.query as any).path),
+    ),
+  );
+  app.post('/v1/servers/:id/worlds/options', { bodyLimit: 40960 }, async (req, reply) => {
+    const whole = z
+      .string()
+      .regex(/^-?\d{1,20}$/)
+      .refine(
+        (value) =>
+          /^-?\d{1,20}$/.test(value) && BigInt(value) >= -(2n ** 63n) && BigInt(value) < 2n ** 63n,
+      );
+    const list = z
+      .array(
+        z
+          .string()
+          .min(1)
+          .max(180)
+          .regex(/^[A-Za-z0-9_./: +()\[\]-]+$/)
+          .refine((value) => !value.includes('..')),
+      )
+      .max(200);
+    const body = z
+      .object({
+        path: z.string().min(1).max(180),
+        revision: z.string().regex(/^[a-f0-9]{64}$/),
+        hardcore: z.boolean().optional(),
+        difficulty: z.number().int().min(0).max(3).optional(),
+        gamemode: z.number().int().min(0).max(3).optional(),
+        seed: whole.optional(),
+        bonusChest: z.boolean().optional(),
+        structures: z.boolean().optional(),
+        spawn: z
+          .object({
+            x: z.number().int().min(-30000000).max(30000000),
+            y: z.number().int().min(-30000000).max(30000000),
+            z: z.number().int().min(-30000000).max(30000000),
+          })
+          .strict()
+          .optional(),
+        dayTime: whole.optional(),
+        raining: z.boolean().optional(),
+        thundering: z.boolean().optional(),
+        features: list.optional(),
+        enabledPacks: list.optional(),
+        disabledPacks: list.optional(),
+        rules: z
+          .record(
+            z.string().regex(/^[A-Za-z][A-Za-z0-9_:.\/-]{0,100}$/),
+            z.string().regex(/^(?:true|false|-?\d{1,10})$/),
+          )
+          .refine((rules) => Object.keys(rules).length <= 300)
+          .optional(),
+      })
+      .strict()
+      .parse(req.body);
+    return reply.code(202).send(await enqueueManagement(req, access, 'world.options', body));
+  });
+  app.post('/v1/servers/:id/worlds/action', async (req, reply) => {
+    const s = await access.owned(req);
+    const body = z
+      .discriminatedUnion('action', [
+        z.object({ action: z.literal('export'), path: z.string().min(1).max(180) }).strict(),
+        z
+          .object({
+            action: z.literal('reset'),
+            path: z.string().min(1).max(180),
+            confirmName: z.literal(s.name),
+          })
+          .strict(),
+        z
+          .object({
+            action: z.literal('optimize'),
+            path: z.string().min(1).max(180),
+            confirmName: z.literal(s.name),
+          })
+          .strict(),
+        z
+          .object({
+            action: z.literal('upgrade'),
+            path: z.string().min(1).max(180),
+            enabled: z.boolean(),
+          })
+          .strict(),
+      ])
+      .parse(req.body);
+    const { action, ...data } = body;
+    return reply.code(202).send(await enqueueManagement(req, access, 'world.' + action, data));
+  });
   app.get('/v1/servers/:id/players', async (req) => {
     const s = await access.owned(req);
     return { ...(await readGame(req, 'players')), state: s.state, onlineCount: s.players };
@@ -166,8 +307,24 @@ export function registerManagement(app: FastifyInstance, access: ManagementAcces
           content: z
             .string()
             .max(256 * 1024)
-            .refine((v) => Buffer.byteLength(v) <= 256 * 1024 && !v.includes('\u0000')),
-          expected: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional(),
+            .refine(
+              (v) =>
+                Buffer.byteLength(v) <= 256 * 1024 &&
+                !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(v),
+            ),
+          expected: z
+            .string()
+            .regex(/^[a-f0-9]{64}$/)
+            .nullable()
+            .optional(),
+        }),
+        z.object({
+          action: z.literal('file.upload'),
+          path: z.string().max(240),
+          base64: z
+            .string()
+            .min(4)
+            .max(Math.ceil(assetUploadLimit / 3) * 4),
         }),
         z.object({ action: z.literal('file.delete'), path: z.string().max(240) }),
         z.object({
@@ -180,15 +337,22 @@ export function registerManagement(app: FastifyInstance, access: ManagementAcces
       ])
       .parse(req.body);
     const paths = [body.path, ...('destination' in body ? [body.destination] : [])];
-    if (paths.some((path) => !editablePath(path, body.action.startsWith('folder.'))))
+    if (body.action === 'file.upload') {
+      if (!assetUploadPath(body.path))
+        reject(400, 'This file type or upload location is unavailable');
+      const bytes = Buffer.from(body.base64, 'base64');
+      if (
+        !bytes.length ||
+        bytes.length > assetUploadLimit ||
+        bytes.toString('base64') !== body.base64
+      )
+        reject(400, 'Invalid asset data');
+    } else if (body.action === 'file.delete') {
+      if (!removableFilePath(body.path)) reject(400, 'This file is managed by the platform');
+    } else if (body.action === 'folder.delete') {
+      if (!removableFolderPath(body.path)) reject(400, 'This folder is managed by the platform');
+    } else if (paths.some((path) => !editablePath(path, body.action.startsWith('folder.'))))
       reject(400, 'Only editable game configuration paths can be changed here');
-    if (body.action === 'file.write' && /\.(json|mcmeta)$/i.test(body.path)) {
-      try {
-        JSON.parse(body.content);
-      } catch {
-        reject(400, 'JSON configuration is invalid');
-      }
-    }
     const { action, ...data } = body;
     return reply.code(202).send(await enqueueManagement(req, access, action, data));
   });
@@ -404,7 +568,13 @@ export async function enqueueManagement(
   const s = await access.owned(req),
     u = access.user(req),
     key = z.string().min(16).max(80).parse(req.headers['idempotency-key']);
-  if (!access.testing && process.env.MANAGEMENT_VERIFIED !== 'true')
+  if (
+    !access.testing &&
+    process.env.MANAGEMENT_VERIFIED !== 'true' &&
+    !action.startsWith('file.') &&
+    !action.startsWith('folder.') &&
+    !action.startsWith('world.')
+  )
     reject(503, 'New file and world controls are undergoing operator validation');
   const payload = { action, data };
   const id = await transaction(async (c) => {
@@ -429,6 +599,14 @@ export async function enqueueManagement(
     if (node.maintenance || node.backup_active) reject(503, 'Hosting is in maintenance');
     if (server.state !== 'offline' || server.reservation)
       reject(409, 'Stop the server and resolve reserved work before changing files or worlds');
+    if (action === 'world.import') {
+      const [upload] = await rows(
+        "SELECT id FROM server_uploads WHERE id=? AND server_id=? AND user_id=? AND kind='world' AND state='ready' AND expires_at>UTC_TIMESTAMP(3)",
+        [data.uploadId, s.id, u.id],
+        c,
+      );
+      if (!upload) reject(404, 'World upload expired or is unavailable');
+    }
     if (
       (
         await rows(
@@ -445,8 +623,17 @@ export async function enqueueManagement(
       c,
     );
     if (Number(rate.n) >= 20) reject(429, 'Please wait before changing more files or worlds');
+    if (action === 'file.delete' && isJarPath(data.path)) {
+      const jars = await rows('SELECT metadata FROM server_addons WHERE server_id=?', [s.id], c);
+      if (
+        jars.some(({ metadata }) => {
+          const addon = typeof metadata === 'string' ? JSON.parse(metadata) : metadata;
+          return [addon.path, addon.path + '.disabled'].includes(data.path);
+        })
+      )
+        reject(409, 'Use the installed project’s Delete action to keep its dependencies in sync');
+    }
     const id = randomUUID();
-    const { runtimeHash } = await import('./catalog/routes.ts');
     await exec(
       'INSERT INTO operations(id,server_id,actor_id,kind,idempotency_key,payload) VALUES (?,?,?,?,?,?)',
       [

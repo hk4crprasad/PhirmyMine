@@ -8,10 +8,14 @@ import pwd
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import uuid
 from urllib.parse import urlsplit
+
+sys.path.insert(0, "/opt/phirmy/deploy/scripts")
+from file_io import read_bytes, regular
 
 os.umask(0o077)
 if os.geteuid() != 0:
@@ -46,13 +50,7 @@ def safe_target(relative):
 
 
 def bounded_text(target, maximum):
-    if not target.is_file() or target.stat().st_size > maximum:
-        raise SystemExit("managed text file is invalid or too large")
-    with target.open("rb") as source:
-        content = source.read(maximum + 1)
-    if len(content) > maximum:
-        raise SystemExit("managed text file is too large")
-    return content.decode("utf8")
+    return read_bytes(target, maximum).decode("utf8")
 
 
 if action in ("prepare", "settings"):
@@ -265,7 +263,7 @@ if action == "logs":
         raise SystemExit(0)
     if not log.is_file() or not log.resolve().is_relative_to(path):
         raise SystemExit("invalid log path")
-    with log.open("rb") as source:
+    with regular(log) as source:
         size = source.seek(0, 2)
         offset = max(0, size - 65536)
         source.seek(offset)
@@ -298,6 +296,14 @@ if action == "prepare":
     if not 19132 <= port <= 19143:
         raise SystemExit("invalid Bedrock port")
     path.mkdir(exist_ok=True)
+    for current, dirs, files in os.walk(path, followlinks=False):
+        for name in [*dirs, *files]:
+            candidate = Path(current) / name
+            mode = candidate.lstat().st_mode
+            if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                raise SystemExit(
+                    "Remove the symbolic link or special file before starting"
+                )
     db = sqlite3.connect("/var/lib/phirmy/quota.sqlite")
     db.execute(
         "CREATE TABLE IF NOT EXISTS projects (id INTEGER PRIMARY KEY AUTOINCREMENT, uuid TEXT UNIQUE NOT NULL)"
@@ -326,6 +332,15 @@ if action == "prepare":
     )
     uid = pwd.getpwnam("pterodactyl").pw_uid
     gid = pwd.getpwnam("pterodactyl").pw_gid
+    launcher = safe_target(".phirmy/launch.sh")
+    if runtime_path.is_file() or launcher.is_file():
+        temporary = path / (".phirmy-" + uuid.uuid4().hex)
+        try:
+            with temporary.open("xb") as output:
+                output.write(Path("/opt/phirmy/deploy/runtime/launch.sh").read_bytes())
+            os.replace(temporary, launcher)
+        finally:
+            temporary.unlink(missing_ok=True)
     if runtime["software"] == "crossplay":
         for filename, target in [
             ("paper.jar", "server.jar"),

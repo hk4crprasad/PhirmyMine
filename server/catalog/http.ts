@@ -71,7 +71,7 @@ export async function upstream(
   if (!res.ok)
     throw Object.assign(
       new Error('Catalog provider unavailable (' + res.status + '). Try again later.'),
-      { statusCode: 503 },
+      { statusCode: 503, providerStatus: res.status },
     );
   const bytes = await boundedBody(res, 8 * 1024 * 1024);
   const text = new TextDecoder().decode(bytes),

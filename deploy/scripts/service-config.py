@@ -113,6 +113,25 @@ subprocess.run(
     input=b"INSERT IGNORE INTO schema_migrations(version) VALUES ('001-platform.sql'); UPDATE nodes SET maintenance=TRUE WHERE id=1;",
     check=True,
 )
+# Wings refreshes these Panel build and startup settings on the next game start.
+node, owner, egg = (int(keys[key]) for key in ("node", "owner", "egg"))
+old_startup = "java -Xms256M -Xmx1536M -jar server.jar --nogui"
+new_startup = "java -Xms256M -Xmx2816M -jar server.jar --nogui"
+subprocess.run(
+    ["mariadb"],
+    input=f"""
+START TRANSACTION;
+UPDATE panel.nodes SET memory=GREATEST(memory,7168) WHERE id={node};
+UPDATE panel.eggs SET startup='{new_startup}' WHERE id={egg} AND startup='{old_startup}';
+UPDATE panel.servers p JOIN phirmy.servers s ON p.external_id=s.id
+SET p.memory=s.memory_mb,
+    p.startup=IF(p.startup='{old_startup}','{new_startup}',p.startup)
+WHERE p.node_id={node} AND p.owner_id={owner} AND s.deleted_at IS NULL AND s.memory_mb=3584;
+COMMIT;
+""",
+    text=True,
+    check=True,
+)
 sql = ""
 for user in ["phirmy_api", "phirmy_worker"]:
     sql += f"REVOKE ALL PRIVILEGES ON phirmy.* FROM '{user}'@'127.0.0.1'; GRANT SELECT,INSERT,UPDATE,DELETE ON phirmy.* TO '{user}'@'127.0.0.1';\n"

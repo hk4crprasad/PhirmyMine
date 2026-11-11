@@ -1,7 +1,13 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { approvedUrl, component } from '../server/catalog/http.ts';
-import { resolveContent, assertCompatible, type Addon } from '../server/catalog/content.ts';
+import {
+  resolveContent,
+  resolveUploadedJar,
+  assertCompatible,
+  assertAddonPaths,
+  type Addon,
+} from '../server/catalog/content.ts';
 import { defaultRuntime } from '../server/catalog/software.ts';
 import { parseBedrockPlayerList } from '../server/minecraft.ts';
 test('native Bedrock counters accept fresh list responses and reject replay, missing and invalid counts', () => {
@@ -46,8 +52,14 @@ test('catalog rejects arbitrary hosts, credentials, protocol changes and path id
 });
 function mockCatalog(incompatible = false) {
   globalThis.fetch = async (url: any) => {
-    const path = new URL(String(url)).pathname;
+    const { pathname: path, searchParams } = new URL(String(url));
     const id = path.split('/').pop();
+    if (path.includes('/version_file/')) {
+      assert.equal(searchParams.get('algorithm'), 'sha512');
+      return id === '0'.repeat(128)
+        ? new Response(null, { status: 404 })
+        : Response.json({ id: 'fixture-main' });
+    }
     if (path.includes('/version/'))
       return Response.json({
         id,
@@ -59,7 +71,7 @@ function mockCatalog(incompatible = false) {
         files: [
           {
             primary: true,
-            filename: 'mod.jar',
+            filename: id === 'fixture-main' ? 'Fixture Mod [1.21.1]+1.0.jar' : 'dependency-1.0.jar',
             hashes: { sha512: 'a'.repeat(128) },
             size: 10,
             url: 'https://cdn.modrinth.com/data/file.jar',
@@ -102,4 +114,23 @@ test('content plans reject server-incompatible Minecraft versions before selecti
       ),
     /incompatible/,
   );
+});
+test('local JAR matching reuses compatible provider artifacts and rejects unknown or mismatched files', async () => {
+  mockCatalog();
+  const runtime = { ...defaultRuntime, software: 'fabric', version: '1.21.1' } as const;
+  const result = await resolveUploadedJar(runtime, 'a'.repeat(128), 'mods', []);
+  assert.equal(result.packages.length, 2);
+  assert.equal(result.packages[1].path, 'mods/Fixture Mod [1.21.1]+1.0.jar');
+  assert.equal(result.packages[1].files[0].path, result.packages[1].path);
+  assert.throws(
+    () =>
+      assertAddonPaths(result.packages, [
+        { ...result.packages[1], projectId: 'other', enabled: false },
+      ]),
+    /already used/,
+  );
+  assert.equal(result.packages[1].files[0].hash, 'a'.repeat(128));
+  await assert.rejects(resolveUploadedJar(runtime, '0'.repeat(128), 'mods', []), /No approved/);
+  await assert.rejects(resolveUploadedJar(runtime, 'b'.repeat(128), 'mods', []), /server JAR/);
+  await assert.rejects(resolveUploadedJar(runtime, 'a'.repeat(128), 'plugins', []), /folder/);
 });

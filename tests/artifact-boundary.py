@@ -79,6 +79,32 @@ class Boundary(unittest.TestCase):
             with self.assertRaises(ValueError):
                 module.url("https://cdn.modrinth.com/a")
 
+    def test_original_addon_names_and_conflicting_files(self):
+        value = "plugins/Fixture Plugin [1.0]+a.jar"
+        self.assertEqual(module.addon_path(value), value)
+        self.assertEqual(module.addon_path(value + ".disabled"), value + ".disabled")
+        for unsafe in (
+            "plugins/Geyser-Spigot.jar",
+            "server.jar",
+            "mods/sub/a.jar",
+            "mods/../a.jar",
+        ):
+            with self.assertRaises(ValueError):
+                module.addon_path(unsafe)
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
+            root = Path(directory)
+            target = root / value
+            target.parent.mkdir()
+            target.write_bytes(b"old")
+            plan = {"files": [{"path": value}]}
+            with self.assertRaisesRegex(ValueError, "already uses"):
+                module.check_addon_changes(root, plan)
+            module.check_addon_changes(root, {**plan, "replace": [value]})
+            target.rename(target.with_name(target.name + ".disabled"))
+            with self.assertRaisesRegex(ValueError, "already uses"):
+                module.check_addon_changes(root, plan)
+            module.check_addon_changes(root, {**plan, "remove": [value + ".disabled"]})
+
     def test_symlink(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
             root = Path(directory)

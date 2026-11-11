@@ -3,6 +3,7 @@ import { readFile, writeFile, chmod, chown, open, mkdir } from 'node:fs/promises
 import { spawn, execFile } from 'node:child_process';
 import { promisify, parseEnv } from 'node:util';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
+import { GAME_MEMORY_MIB } from '../server/limits.ts';
 const run = promisify(execFile);
 if (process.getuid?.() !== 0) throw new Error('Runtime probe must run as root on the VPS');
 const bootstrap = JSON.parse(await readFile('/etc/phirmy/bootstrap.json', 'utf8'));
@@ -156,7 +157,7 @@ try {
   evidence.startup = true;
   evidence.engineUuid = server.engine_uuid;
   const [limits] = JSON.parse((await run('docker', ['inspect', server.engine_uuid])).stdout);
-  if (limits.HostConfig.Memory !== 2304 * 1024 * 1024)
+  if (limits.HostConfig.Memory !== GAME_MEMORY_MIB * 1024 * 1024)
     throw new Error('Actual cgroup memory limit differs from policy');
   if (limits.HostConfig.PidsLimit !== 256) throw new Error('Actual PID limit differs from policy');
   evidence.cgroup = {

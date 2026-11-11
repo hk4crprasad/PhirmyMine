@@ -15,6 +15,8 @@ import {
   X,
   CodeXml,
   Download,
+  Upload,
+  Package,
   AlertCircle,
   Globe,
   ShieldCheck,
@@ -157,8 +159,9 @@ export function FileBrowserPage({
   perform,
   busy,
   navigate,
-}: Props & { navigate: (tab: string) => void }) {
-  const [path, setPath] = useState(''),
+  initialPath = '',
+}: Props & { navigate: (tab: string) => void; initialPath?: string }) {
+  const [path, setPath] = useState(initialPath),
     [entries, setEntries] = useState<any[]>([]),
     [document, setDocument] = useState<any>(null),
     [content, setContent] = useState(''),
@@ -166,10 +169,13 @@ export function FileBrowserPage({
     [loading, setLoading] = useState(true),
     [loaded, setLoaded] = useState(false),
     [limited, setLimited] = useState(false),
-    [reload, setReload] = useState(0);
+    [reload, setReload] = useState(0),
+    [savedPath, setSavedPath] = useState(''),
+    [uploadStatus, setUploadStatus] = useState(''),
+    [uploadError, setUploadError] = useState('');
+  const uploadPicker = useRef<HTMLInputElement>(null);
   useEffect(() => {
     let active = true;
-    setDocument(null);
     setEntries([]);
     setLoaded(false);
     setLoading(true);
@@ -207,24 +213,18 @@ export function FileBrowserPage({
     };
   }, [server.id, path, server.operation?.id, reload]);
   const openRequest = useRef(0);
-  const locked = busy || loading || !loaded || server.state !== 'offline' || !!server.operation;
+  const canChange = server.isOwner !== false || server.permissions?.includes('content');
+  const locked = busy || loading || !loaded || !canChange;
   const bytes = document ? new TextEncoder().encode(content).byteLength : 0;
   const dirty = !!document && (document.revision === null || content !== document.content);
-  let validation = '';
-  if (bytes > 256 * 1024) validation = 'This file exceeds the 256 KiB editing limit.';
-  else if (document && /\.(json|mcmeta)$/i.test(document.path)) {
-    try {
-      JSON.parse(content);
-    } catch (error) {
-      validation = (error as Error).message;
-    }
-  }
+  const validation = bytes > 256 * 1024 ? 'This file exceeds the 256 KiB editing limit.' : '';
   function discardDraft() {
     return !dirty || window.confirm('Discard your unsaved changes?');
   }
   function browse(next: string) {
     if (next === path || !discardDraft()) return;
     openRequest.current++;
+    setDocument(null);
     setPath(next);
   }
   function closeEditor() {
@@ -232,17 +232,63 @@ export function FileBrowserPage({
   }
   function saveDocument() {
     if (locked || !dirty || validation || document?.readonly) return;
-    void operate('file.write', {
-      path: document.path,
-      content,
-      expected: document.revision,
-    });
+    setError('');
+    setSavedPath('');
+    void perform(async () => {
+      const saved = await api(base(server) + '/files/live', 'POST', {
+        action: 'file.write',
+        path: document.path,
+        content,
+        expected: document.revision,
+      });
+      setDocument((current: any) =>
+        current?.path === document.path
+          ? { ...current, content, revision: saved.revision }
+          : current,
+      );
+      setSavedPath(document.path);
+      setReload((value) => value + 1);
+    }, 'File saved.');
+  }
+  function uploadFile(file: File) {
+    if (locked || document) return;
+    const destination = path ? path + '/' + file.name : file.name;
+    setUploadError('');
+    setUploadStatus('');
+    if (file.size > 64 * 1024 * 1024) {
+      setUploadError('Choose a file up to 64 MiB.');
+      return;
+    }
+    const params = new URLSearchParams({ path: destination });
+    if (entries.some((entry) => entry.path === destination && !entry.directory)) {
+      if (!window.confirm(`Replace ${file.name}?`)) return;
+      params.set('replace', 'true');
+    }
+    void perform(async () => {
+      await api(base(server) + '/files/upload?' + params, 'POST', file);
+      setUploadStatus('Uploaded ' + file.name);
+      setReload((value) => value + 1);
+    }, '');
   }
   const operate = (action: string, data: any) =>
     perform(async () => {
-      await api(base(server) + '/files/operate', 'POST', { action, ...data });
-      setDocument(null);
-    }, 'Change queued. A recovery checkpoint is saved first.');
+      await api(base(server) + '/files/live', 'POST', { action, ...data });
+      setReload((value) => value + 1);
+    }, 'File change saved.');
+  function deleteEntry(entry: any) {
+    if (!window.confirm(`Delete ${entry.path}${entry.directory ? ' and its contents' : ''}?`))
+      return;
+    setUploadError('');
+    setUploadStatus('');
+    void perform(async () => {
+      await api(base(server) + '/files/live', 'POST', {
+        action: entry.directory ? 'folder.delete' : 'file.delete',
+        path: entry.path,
+      });
+      setUploadStatus('Deleted ' + entry.name);
+      setReload((value) => value + 1);
+    }, '');
+  }
   const open = async (entry: any) => {
     if (entry.directory) {
       browse(entry.path);
@@ -270,8 +316,8 @@ export function FileBrowserPage({
       <p className="eyebrow">A PLACE FOR EVERY FILE</p>
       <h2>Files</h2>
       <p>
-        Browse your game files and edit configuration. Executables, platform launch files and
-        authentication keys stay protected. World archives are managed in Worlds.
+        Edit game configuration or upload files into the folder you open. World archives are managed
+        in Worlds.
       </p>
       {error && (
         <div className="notice error" role="alert">
@@ -303,18 +349,32 @@ export function FileBrowserPage({
             </button>
           ))}
       </nav>
-      {server.state !== 'offline' && (
-        <div className="notice">Stop the server before editing, renaming or deleting files.</div>
-      )}
+      {!canChange && <p>Shared file changes require Files and Content access.</p>}
       <div className="row-actions file-actions">
+        <input
+          ref={uploadPicker}
+          type="file"
+          aria-label="Select a file to upload"
+          hidden
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            if (file) uploadFile(file);
+          }}
+        />
+        <button
+          type="button"
+          className="button outline"
+          disabled={locked || !!document}
+          onClick={() => uploadPicker.current?.click()}
+        >
+          <Upload size={16} aria-hidden="true" /> Upload file
+        </button>
         <button
           className="button outline"
           disabled={locked || !!document}
           onClick={() => {
-            const name = prompt(
-              'Configuration path to create:',
-              (path ? path + '/' : 'config/') + 'settings.yml',
-            );
+            const name = prompt('New text file path:', (path ? path + '/' : '') + 'settings.yml');
             if (name) {
               openRequest.current++;
               setDocument({ path: name, content: '', revision: null, readonly: false });
@@ -328,29 +388,43 @@ export function FileBrowserPage({
           className="button outline"
           disabled={locked || !!document}
           onClick={() => {
-            const name = prompt(
-              'New configuration folder:',
-              (path ? path + '/' : 'config/') + 'new-folder',
-            );
+            const name = prompt('New folder path:', (path ? path + '/' : '') + 'new-folder');
             if (name) operate('folder.create', { path: name });
           }}
         >
           New folder
         </button>
       </div>
-      {loading ? (
+      {!document && <p>Upload files up to 64 MiB. Edit UTF-8 text up to 256 KiB.</p>}
+      {uploadStatus && (
+        <div className="notice" role="status">
+          {uploadStatus}
+        </div>
+      )}
+      {uploadError && (
+        <div className="notice error" role="alert">
+          {uploadError}
+        </div>
+      )}
+      {loading && !document ? (
         <p className="files-loading" role="status">
           <LoaderCircle size={18} className="spin" />
           Loading this folder…
         </p>
-      ) : !loaded ? (
+      ) : !loaded && !document ? (
         <p>Files have not loaded yet. Use Retry to request the folder again.</p>
       ) : document ? (
         <div className="file-editor">
           <div className="config-editor-heading">
             <CodeXml size={20} aria-hidden="true" />
             <h3>{document.path}</h3>
-            {dirty && <span>Unsaved</span>}
+            {busy && dirty ? (
+              <span role="status">Saving…</span>
+            ) : dirty ? (
+              <span>Unsaved</span>
+            ) : savedPath === document.path ? (
+              <span role="status">Saved</span>
+            ) : null}
           </div>
           <Suspense fallback={<p role="status">Loading editor…</p>}>
             <FileEditor
@@ -366,10 +440,18 @@ export function FileBrowserPage({
             <span>{(bytes / 1024).toFixed(1)} / 256 KiB</span>
             <span>Ctrl or ⌘ + F to find · Ctrl or ⌘ + S to save</span>
           </div>
-          {validation && <p className="notice error" role="alert">{validation}</p>}
+          {validation && (
+            <p className="notice error" role="alert">
+              {validation}
+            </p>
+          )}
           <div className="row-actions">
-            <button className="button" disabled={locked || !dirty || !!validation || document.readonly} onClick={saveDocument}>
-              <Save size={16} aria-hidden="true" /> Back up & save
+            <button
+              className="button"
+              disabled={locked || !dirty || !!validation || document.readonly}
+              onClick={saveDocument}
+            >
+              <Save size={16} aria-hidden="true" /> Save file
             </button>
             <button className="text-button" onClick={closeEditor}>
               <X size={15} aria-hidden="true" /> Close editor
@@ -396,31 +478,44 @@ export function FileBrowserPage({
           {entries.length ? (
             entries.map((entry) => (
               <div className="catalog-row" key={entry.path}>
-                <button
-                  className="file-name"
-                  disabled={!entry.directory && !entry.editable && !entry.control}
-                  title={
-                    !entry.directory && !entry.editable && !entry.control
-                      ? 'This file is protected, binary, or too large for the editor'
-                      : undefined
-                  }
-                  onClick={() => open(entry)}
-                >
-                  {entry.directory ? <Folder size={19} /> : <FileText size={18} />}
-                  <span className="sr-only">{entry.directory ? 'Directory' : 'File'}</span>
-                  <strong>{entry.name}</strong>
-                  {!entry.directory && !entry.editable && !entry.control && (
-                    <LockKeyhole size={14} aria-label="Managed file" />
-                  )}
-                </button>
+                {entry.addon ? (
+                  <div className="file-addon-name">
+                    <Package size={18} aria-hidden="true" />
+                    <div>
+                      <strong>{entry.addon.name}</strong>
+                      <small>
+                        {entry.name}
+                        {entry.addon.enabled === false ? ' · Disabled' : ''}
+                      </small>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    className="file-name"
+                    disabled={!entry.directory && !entry.editable && !entry.control}
+                    title={
+                      !entry.directory && !entry.editable && !entry.control
+                        ? 'This file is protected, binary, or too large for the editor'
+                        : undefined
+                    }
+                    onClick={() => open(entry)}
+                  >
+                    {entry.directory ? <Folder size={19} /> : <FileText size={18} />}
+                    <span className="sr-only">{entry.directory ? 'Directory' : 'File'}</span>
+                    <strong>{entry.name}</strong>
+                    {!entry.directory && !entry.editable && !entry.control && !entry.removable && (
+                      <LockKeyhole size={14} aria-label="Managed file" />
+                    )}
+                  </button>
+                )}
                 <small>{entry.size === null ? '' : (entry.size / 1024).toFixed(1) + ' KiB'}</small>
                 <div className="row-actions">
-                  {entry.editable && (
+                  {entry.removable && !entry.directory && (
                     <button
                       className="text-button"
                       disabled={locked}
                       onClick={() => {
-                        const destination = prompt('New configuration path:', entry.path);
+                        const destination = prompt('New file path:', entry.path);
                         if (destination && destination !== entry.path)
                           operate('file.rename', { path: entry.path, destination });
                       }}
@@ -428,23 +523,12 @@ export function FileBrowserPage({
                       Rename
                     </button>
                   )}
-                  {(entry.editable ||
-                    (entry.directory &&
-                      /^(config|defaultconfigs|plugins)\/.+/.test(entry.path))) && (
+                  {entry.removable && (
                     <button
                       className="text-button danger"
                       disabled={locked}
-                      onClick={() => {
-                        if (
-                          prompt(
-                            'Type the path to delete. A checkpoint will be saved:',
-                            entry.path,
-                          ) === entry.path
-                        )
-                          operate(entry.directory ? 'folder.delete' : 'file.delete', {
-                            path: entry.path,
-                          });
-                      }}
+                      aria-label={'Delete ' + (entry.addon?.name || entry.name)}
+                      onClick={() => deleteEntry(entry)}
                     >
                       <Trash2 size={15} />
                       Delete
@@ -465,155 +549,6 @@ export function FileBrowserPage({
 function documentGlobal() {
   return window.document;
 }
-export function WorldsPage({
-  server,
-  api,
-  perform,
-  busy,
-  navigate,
-}: Props & { navigate: (tab: string) => void }) {
-  const [worlds, setWorlds] = useState<any[]>([]),
-    [seed, setSeed] = useState(''),
-    [type, setType] = useState('normal'),
-    [structures, setStructures] = useState(true),
-    [hardcore, setHardcore] = useState(false),
-    [generator, setGenerator] = useState('{}'),
-    [confirm, setConfirm] = useState(''),
-    [error, setError] = useState('');
-  useEffect(() => {
-    api(base(server) + '/worlds')
-      .then((v) => setWorlds(v.worlds))
-      .catch((e) => setError(e.message));
-  }, [server.id, server.operation?.id]);
-  const native = server.runtime.edition === 'bedrock',
-    locked = busy || server.state !== 'offline' || !!server.operation;
-  return (
-    <>
-      <section className="panel">
-        <p className="eyebrow">YOUR LANDSCAPE</p>
-        <h2>Worlds</h2>
-        <p>
-          Your active worlds and dimensions. Changes use a complete recovery checkpoint and the
-          shared workload queue.
-        </p>
-        {error && <div className="notice error">{error}</div>}
-        {worlds.length ? (
-          worlds.map((world) => (
-            <div className="catalog-row" key={world.path}>
-              <div>
-                <strong>{world.name}</strong>
-                <small>
-                  {world.path} · {world.edition === 'bedrock' ? 'Bedrock' : 'Java'} world
-                </small>
-              </div>
-              <button className="text-button" onClick={() => navigate('files')}>
-                Browse files
-              </button>
-            </div>
-          ))
-        ) : (
-          <p>No generated world is present yet. Start the server or generate a new world below.</p>
-        )}
-        <button className="text-button" onClick={() => navigate('backups')}>
-          <Download size={16} />
-          Backups and existing world exports
-        </button>
-      </section>
-      <section className="panel">
-        <h2>Generate a new world</h2>
-        <p>
-          This replaces the current world and its dimensions. Installed software/content stays in
-          place. Restore the checkpoint to recover the previous world.
-        </p>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            perform(async () => {
-              const settings = JSON.parse(generator);
-              await api(base(server) + '/worlds/generate', 'POST', {
-                confirmName: confirm,
-                seed,
-                type,
-                structures,
-                hardcore,
-                generator: settings,
-              });
-            }, 'World generation queued. Start the server after it finishes.');
-          }}
-        >
-          <div className="property-grid">
-            <label>
-              World seed
-              <input
-                value={seed}
-                onChange={(e) => setSeed(e.target.value)}
-                maxLength={64}
-                placeholder="Leave empty for a random seed"
-              />
-            </label>
-            <label>
-              World type
-              <select value={type} onChange={(e) => setType(e.target.value)}>
-                <option value="normal">Normal</option>
-                {!native && (
-                  <>
-                    <option value="flat">Superflat</option>
-                    <option value="large_biomes">Large biomes</option>
-                    <option value="amplified">Amplified</option>
-                    <option value="single_biome_surface">Single biome</option>
-                  </>
-                )}
-              </select>
-            </label>
-          </div>
-          {!native && (
-            <>
-              <div className="property-grid">
-                <label className="checkbox">
-                  <input
-                    type="checkbox"
-                    checked={structures}
-                    onChange={(e) => setStructures(e.target.checked)}
-                  />
-                  <span>Generate structures</span>
-                </label>
-                <label className="checkbox">
-                  <input
-                    type="checkbox"
-                    checked={hardcore}
-                    onChange={(e) => setHardcore(e.target.checked)}
-                  />
-                  <span>Hardcore</span>
-                </label>
-              </div>
-              <label>
-                Generator settings · JSON
-                <textarea
-                  value={generator}
-                  onChange={(e) => setGenerator(e.target.value)}
-                  spellCheck={false}
-                />
-              </label>
-            </>
-          )}
-          <label>
-            Type “{server.name}” to replace this world
-            <input
-              value={confirm}
-              onChange={(e) => setConfirm(e.target.value)}
-              autoComplete="off"
-            />
-          </label>
-          <button className="button" disabled={locked || confirm !== server.name}>
-            Back up & regenerate
-          </button>
-        </form>
-        {server.state !== 'offline' && <p>Stop the server to regenerate a world.</p>}
-      </section>
-    </>
-  );
-}
-
 export function PlayersPage({ server, api, perform, busy }: Props) {
   const [data, setData] = useState<any>({ lists: {} }),
     [list, setList] = useState('whitelist'),

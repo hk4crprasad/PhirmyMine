@@ -2,6 +2,7 @@ import type { ContentSort, ContentCategory } from './filters.ts';
 import { CatalogError } from './http.ts';
 import { upstream, component, approvedUrl, type Artifact } from './http.ts';
 import { contentLoader, supportsPlugins, type Runtime } from './software.ts';
+import { managedBridgePath } from '../file-policy.ts';
 export type Addon = {
   projectId: string;
   versionId: string;
@@ -27,6 +28,46 @@ export function assertCompatible(addons: Addon[]) {
       )
     )
       throw new CatalogError('The selected dependency set conflicts with ' + addon.name);
+}
+export function assertAddonPaths(packages: Addon[], installed: Addon[]) {
+  const claimed = new Map<string, Addon>();
+  for (const addon of packages) {
+    const key = addon.path.toLowerCase();
+    const previous =
+      claimed.get(key) ||
+      installed.find((old) => old.projectId !== addon.projectId && old.path.toLowerCase() === key);
+    if (previous && previous.projectId !== addon.projectId)
+      throw new CatalogError(
+        `The filename ${addon.path.split('/').pop()} is already used by ${previous.name}.`,
+      );
+    claimed.set(key, addon);
+  }
+}
+export function assertAddonAction(
+  action: 'remove' | 'enable' | 'disable',
+  addon: Addon,
+  addons: Addon[],
+) {
+  if (action === 'enable') {
+    if (addon.dependencies.some((id) => !addons.some((v) => v.projectId === id && v.enabled)))
+      throw Object.assign(
+        new Error('Enable the required dependencies before enabling this project.'),
+        { statusCode: 409 },
+      );
+    assertCompatible(addons.filter((v) => v.enabled || v.projectId === addon.projectId));
+  } else if (
+    addons.some(
+      (v) =>
+        v.enabled && v.projectId !== addon.projectId && v.dependencies.includes(addon.projectId),
+    )
+  ) {
+    throw Object.assign(
+      new Error(
+        'Another installed project requires this dependency. Remove or disable that project first.',
+      ),
+      { statusCode: 409 },
+    );
+  }
 }
 const api = 'https://api.modrinth.com/v2';
 function loaders(runtime: Runtime) {
@@ -92,6 +133,32 @@ export async function contentReleases(runtime: Runtime, project: string) {
     type: v.version_type,
     published: v.date_published,
   }));
+}
+export async function resolveUploadedJar(
+  runtime: Runtime,
+  sha512: string,
+  directory: 'mods' | 'plugins',
+  installed: Addon[],
+) {
+  if (['vanilla', 'bedrock'].includes(runtime.software))
+    throw new CatalogError('This software does not load Java mods or plugins');
+  if (directory !== (supportsPlugins(runtime) ? 'plugins' : 'mods'))
+    throw new CatalogError('Choose the mods or plugins folder supported by your server software');
+  let version;
+  try {
+    version = await upstream(api + '/version_file/' + sha512 + '?algorithm=sha512');
+  } catch (error) {
+    if ((error as { providerStatus?: number }).providerStatus === 404)
+      throw new CatalogError('No approved Modrinth release matches this JAR. Try the catalog.');
+    throw error;
+  }
+  const plan = await resolveContent(runtime, version.id, installed);
+  const addon = plan.packages.find((item) => item.projectId === plan.root);
+  if (addon?.files[0].algorithm !== 'sha512' || addon.files[0].hash !== sha512)
+    throw new CatalogError(
+      'Choose the server JAR offered by the Modrinth catalog for this release',
+    );
+  return plan;
 }
 export async function resolveContent(runtime: Runtime, versionId: string, installed: Addon[] = []) {
   if (['vanilla', 'bedrock'].includes(runtime.software))
@@ -159,6 +226,17 @@ export async function resolveContent(runtime: Runtime, versionId: string, instal
       dependencies.push(await visit(depVersion, depth + 1));
     }
     const directory = supportsPlugins(runtime) ? 'plugins' : 'mods';
+    const filename: string = selected.filename;
+    const path = directory + '/' + filename;
+    if (
+      filename.startsWith('.') ||
+      /[\p{C}\u2028\u2029\\/:*?"<>|]/u.test(filename) ||
+      Buffer.byteLength(filename) > 220 ||
+      managedBridgePath(path)
+    )
+      throw new CatalogError(
+        'This provider filename is unsafe or reserved for the managed crossplay bridge',
+      );
     const hash = selected.hashes.sha512 || selected.hashes.sha1,
       algorithm = selected.hashes.sha512 ? 'sha512' : 'sha1';
     if (!hash) throw new CatalogError('Provider file has no checksum');
@@ -168,7 +246,7 @@ export async function resolveContent(runtime: Runtime, versionId: string, instal
       versionId: version.id,
       name: project.title,
       version: version.version_number,
-      path: directory + '/' + project.id + '.jar',
+      path,
       dependencies,
       incompatible: (version.dependencies || [])
         .filter((v: any) => v.dependency_type === 'incompatible')
@@ -180,7 +258,7 @@ export async function resolveContent(runtime: Runtime, versionId: string, instal
       files: [
         {
           url: selected.url,
-          path: directory + '/' + project.id + '.jar',
+          path,
           hash,
           algorithm,
           size: selected.size,
@@ -200,6 +278,7 @@ export async function resolveContent(runtime: Runtime, versionId: string, instal
       );
   }
   const packages = [...output.values()];
+  assertAddonPaths(packages, installed);
   const combined = [
     ...installed.filter((v) => v.enabled !== false && !output.has(v.projectId)),
     ...packages,

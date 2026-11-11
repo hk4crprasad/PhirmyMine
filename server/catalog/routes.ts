@@ -1,6 +1,7 @@
 import { managedBridgePath } from '../file-policy.ts';
 import { contentSorts, contentCategories } from './filters.ts';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { PoolConnection } from 'mysql2/promise';
 import { randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
 import { rows, exec, transaction } from '../db.ts';
@@ -17,7 +18,8 @@ import {
   searchContent,
   contentReleases,
   resolveContent,
-  assertCompatible,
+  resolveUploadedJar,
+  assertAddonAction,
   type Addon,
 } from './content.ts';
 import { searchPacks, packReleases, resolvePack } from './modpacks.ts';
@@ -27,9 +29,13 @@ export const runtimeHash = (server: any) =>
   createHash('sha256')
     .update(JSON.stringify(runtimeOf(server)))
     .digest('hex');
-export async function installed(serverId: string): Promise<Addon[]> {
+export async function installed(serverId: string, connection?: PoolConnection): Promise<Addon[]> {
   return (
-    await rows('SELECT metadata,enabled FROM server_addons WHERE server_id=?', [serverId])
+    await rows(
+      'SELECT metadata,enabled FROM server_addons WHERE server_id=?',
+      [serverId],
+      connection,
+    )
   ).map((v) => ({ ...parseJson(v.metadata), enabled: !!v.enabled }));
 }
 function reject(code: number, message: string): never {
@@ -118,10 +124,22 @@ export function registerCatalog(
   app.post('/v1/servers/:id/addons/plan', async (req) => {
     const s = await access.owned(req),
       body = z
-        .object({ versionId: z.string().max(100) })
-        .strict()
+        .union([
+          z.object({ versionId: z.string().max(100) }).strict(),
+          z
+            .object({
+              sha512: z.string().regex(/^[a-f0-9]{128}$/),
+              directory: z.enum(['mods', 'plugins']),
+            })
+            .strict(),
+        ])
         .parse(req.body);
-    const plan = await resolveContent(runtimeOf(s), body.versionId, await installed(s.id));
+    const runtime = runtimeOf(s);
+    const addons = await installed(s.id);
+    const plan =
+      'sha512' in body
+        ? await resolveUploadedJar(runtime, body.sha512, body.directory, addons)
+        : await resolveContent(runtime, body.versionId, addons);
     const id = randomUUID();
     await exec('DELETE FROM catalog_plans WHERE expires_at<UTC_TIMESTAMP(3)');
     await exec(
@@ -135,7 +153,14 @@ export function registerCatalog(
       clientRequired: plan.clientRequired,
     };
   });
-  async function submit(req: FastifyRequest, kind: string, request: any, data: any) {
+  async function submit(
+    req: FastifyRequest,
+    kind: string,
+    request: any,
+    data:
+      | Record<string, unknown>
+      | ((serverId: string, c: PoolConnection) => Promise<Record<string, unknown>>),
+  ) {
     const s = await access.owned(req),
       u = access.user(req),
       key = z.string().min(16).max(80).parse(req.headers['idempotency-key']);
@@ -183,6 +208,7 @@ export function registerCatalog(
       );
       if (Number(rate.n) >= 20) reject(429, 'Please wait before making more content changes');
       const operation = randomUUID();
+      const payload = typeof data === 'function' ? await data(s.id, c) : data;
       await exec(
         'INSERT INTO operations(id,server_id,actor_id,kind,idempotency_key,payload) VALUES (?,?,?,?,?,?)',
         [
@@ -191,7 +217,7 @@ export function registerCatalog(
           u.id,
           kind,
           key,
-          JSON.stringify({ request, ...data, expectedRuntime: runtimeHash(s) }),
+          JSON.stringify({ request, ...payload, expectedRuntime: runtimeHash(s) }),
         ],
         c,
       );
@@ -356,33 +382,19 @@ export function registerCatalog(
       .send(await submit(req, 'addon', body, { action: 'install', ...parseJson(plan.payload) }));
   });
   app.post('/v1/servers/:id/addons/manage', async (req, reply) => {
-    const s = await access.owned(req),
-      body = z
-        .object({ projectId: z.string().max(100), action: z.enum(['remove', 'enable', 'disable']) })
-        .strict()
-        .parse(req.body),
-      addons = await installed(s.id),
-      addon = addons.find((v) => v.projectId === body.projectId);
-    if (!addon) reject(404, 'Installed project not found');
-    if (
-      body.action === 'enable' &&
-      addon.dependencies.some((id) => !addons.some((v) => v.projectId === id && v.enabled))
-    )
-      reject(409, 'Enable the required dependencies before enabling this project.');
-    if (body.action === 'enable')
-      assertCompatible(addons.filter((v) => v.enabled || v.projectId === addon.projectId));
-    if (
-      body.action !== 'enable' &&
-      addons.some(
-        (v) =>
-          v.enabled && v.projectId !== addon.projectId && v.dependencies.includes(addon.projectId),
-      )
-    )
-      reject(
-        409,
-        'Another installed project requires this dependency. Remove or disable that project first.',
-      );
-    return reply.code(202).send(await submit(req, 'addon', body, { action: body.action, addon }));
+    const body = z
+      .object({ projectId: z.string().max(100), action: z.enum(['remove', 'enable', 'disable']) })
+      .strict()
+      .parse(req.body);
+    return reply.code(202).send(
+      await submit(req, 'addon', body, async (serverId, c) => {
+        const addons = await installed(serverId, c);
+        const addon = addons.find((v) => v.projectId === body.projectId);
+        if (!addon) reject(404, 'Installed project not found');
+        assertAddonAction(body.action, addon, addons);
+        return { action: body.action, addon };
+      }),
+    );
   });
   app.post('/v1/servers/:id/software/rollback', async (req, reply) => {
     const s = await access.owned(req),

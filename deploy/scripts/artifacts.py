@@ -14,6 +14,8 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
+import unicodedata
 import urllib.parse
 import urllib.request
 import uuid
@@ -91,11 +93,70 @@ def artifact_path(value):
         ".phirmy/pack.mrpack",
     ):
         return value
-    if re.fullmatch(
-        r"(mods|plugins)/[A-Za-z0-9 _+().-]{1,180}\.jar(?:\.disabled)?", value
+    return addon_path(value)
+
+
+def addon_path(value):
+    directory, _, filename = value.partition("/")
+    jar = filename.removesuffix(".disabled")
+    if (
+        directory not in ("mods", "plugins")
+        or not jar.endswith(".jar")
+        or jar.startswith(".")
+        or len(jar.encode("utf8")) > 220
+        or any(
+            ch in '\\/:*?"<>|\u2028\u2029' or unicodedata.category(ch).startswith("C")
+            for ch in jar
+        )
+        or (
+            directory == "plugins"
+            and re.match(r"^(geyser|floodgate)(?:[-_.]|$)", jar, re.I)
+        )
     ):
-        return value
-    raise ValueError("Unapproved artifact path")
+        raise ValueError("Unapproved add-on path")
+    return value
+
+
+def check_addon_changes(volume, plan):
+    replace = set(plan.get("replace", []))
+    removals = set(plan.get("remove", []))
+    for item in plan.get("files", []):
+        value = item["path"]
+        target = inside(volume, value)
+        if not target.parent.exists():
+            continue
+        names = {target.name.lower(), target.name.lower() + ".disabled"}
+        for entry in target.parent.iterdir():
+            if entry.name.lower() not in names:
+                continue
+            existing = str(entry.relative_to(volume))
+            if (
+                existing not in replace | removals
+                or entry.is_symlink()
+                or not entry.is_file()
+            ):
+                raise ValueError(
+                    "An existing file already uses the add-on filename: " + target.name
+                )
+    for value in removals:
+        target = inside(volume, value)
+        if target.exists() and not target.is_file():
+            raise ValueError("Add-on path is not a regular file")
+    for source, destination in plan.get("rename", []):
+        if not inside(volume, source).is_file() or inside(volume, destination).exists():
+            raise ValueError("Add-on file is missing or its destination already exists")
+
+
+def replace_download(source, target):
+    with source.open("rb") as incoming, tempfile.NamedTemporaryFile(
+        dir=target.parent, prefix=".phirmy-artifact-", delete=False
+    ) as temporary:
+        try:
+            shutil.copyfileobj(incoming, temporary)
+            temporary.close()
+            os.replace(temporary.name, target)
+        finally:
+            Path(temporary.name).unlink(missing_ok=True)
 
 
 def config_path(value):
@@ -150,7 +211,7 @@ def validate(plan):
         raise ValueError("Too many files")
     total = 0
     for file in files:
-        artifact_path(file["path"])
+        (addon_path if plan["task"] == "addons" else artifact_path)(file["path"])
         url(file["url"])
         total += file.get("size", 0)
         algorithm = file.get("algorithm")
@@ -175,7 +236,18 @@ def validate(plan):
     if total > 512 * 1024 * 1024:
         raise ValueError("Download budget exceeded")
     for path in plan.get("remove", []):
-        artifact_path(path)
+        (addon_path if plan["task"] == "addons" else artifact_path)(path)
+    if plan["task"] == "addons":
+        if not set(plan.get("replace", [])).issubset(file["path"] for file in files):
+            raise ValueError("Unexpected add-on replacement path")
+        for source, destination in plan.get("rename", []):
+            addon_path(source)
+            addon_path(destination)
+            if (
+                source + ".disabled" != destination
+                and destination + ".disabled" != source
+            ):
+                raise ValueError("Invalid add-on toggle")
     if plan["task"] == "software":
         runtime = plan["runtime"]
         if runtime["software"] not in SOFTWARE or runtime["java"] not in (
@@ -358,6 +430,8 @@ def run(volume, operation, directory):
     staging.mkdir(exist_ok=True)
     try:
         offline(volume)
+        if plan["task"] == "addons":
+            check_addon_changes(volume, plan)
         if shutil.disk_usage("/").free < 4 * 1024**3:
             raise ValueError("Insufficient host disk headroom")
         phase("Saving encrypted recovery checkpoint")
@@ -385,7 +459,7 @@ def run(volume, operation, directory):
         offline(volume)
         phase("Applying files to stopped server")
         if plan["task"] == "management":
-            state.update(management_module().apply(volume, plan))
+            state.update(management_module().apply(volume, plan, directory))
         elif plan["task"] == "rollback":
             snapshots = json.loads(
                 restic(["snapshots", "--json", "--tag", "server-" + volume.name]).stdout
@@ -563,11 +637,13 @@ def run(volume, operation, directory):
             else:
                 target = inside(volume, file["path"])
                 target.parent.mkdir(parents=True, exist_ok=True)
-                temporary = target.with_name(target.name + ".phirmy-next")
-                shutil.copyfile(source, temporary)
-                os.replace(temporary, target)
+                replace_download(source, target)
         for name in plan.get("remove", []):
-            clear(inside(volume, name))
+            target = inside(volume, name)
+            if plan["task"] == "addons":
+                target.unlink(missing_ok=True)
+            else:
+                clear(target)
         for source, destination in plan.get("rename", []):
             artifact_path(source)
             artifact_path(destination)
@@ -602,6 +678,9 @@ def run(volume, operation, directory):
         state.update(
             state="failed", phase="Change needs review", error=str(error)[:200]
         )
+        public_error = getattr(error, "public_message", None)
+        if public_error:
+            state["publicError"] = public_error[:140]
         atomic(directory / "status.json", state)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -644,9 +723,8 @@ if __name__ == "__main__":
         else:
             request = json.loads(sys.stdin.buffer.read(4096))
             target = inside(volume, config_path(request["path"]))
-            if not target.is_file() or target.stat().st_size > 256 * 1024:
-                raise SystemExit("Configuration file missing or too large")
-            print(json.dumps({"path": request["path"], "content": target.read_text()}))
+            content = management_module().bounded_text(target)
+            print(json.dumps({"path": request["path"], "content": content}))
     elif action == "submit":
         data = sys.stdin.buffer.read(1024 * 1024 + 1)
         if len(data) > 1024 * 1024:

@@ -1,3 +1,5 @@
+import { GAME_MEMORY_MIB } from './limits.ts';
+
 export type Capacity = {
   maintenance: boolean;
   maxSlots: number;
@@ -7,7 +9,7 @@ export type Capacity = {
   availableMiB: number;
   startInProgress: boolean;
 };
-export function canAdmit(c: Capacity, requestMiB = 2304): boolean {
+export function canAdmit(c: Capacity, requestMiB = GAME_MEMORY_MIB): boolean {
   return (
     !c.maintenance &&
     !c.startInProgress &&

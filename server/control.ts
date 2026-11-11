@@ -6,6 +6,8 @@ import { rows } from './db.ts';
 import { configurationHelper } from './catalog/files.ts';
 import { panel } from './panel.ts';
 import { managementRead, type ReadAction } from './management-helper.ts';
+import { liveFileControl } from './live-files.ts';
+import { worldTransfer } from './world-transfers.ts';
 let downloads = 0;
 let managementReads = 0;
 export const control = createServer(async (req, res) => {
@@ -19,9 +21,12 @@ export const control = createServer(async (req, res) => {
     res.writeHead(403).end();
     return;
   }
-  const management = /^\/manage\/(tree|document|players|worlds)\/([0-9a-f-]{36})(?:\?(.*))?$/.exec(
-    req.url || '',
-  );
+  if (await liveFileControl(req, res)) return;
+  if (await worldTransfer(req, res)) return;
+  const management =
+    /^\/manage\/(tree|document|players|worlds|world)\/([0-9a-f-]{36})(?:\?(.*))?$/.exec(
+      req.url || '',
+    );
   if (req.method === 'GET' && management) {
     if (managementReads >= 1) {
       res.writeHead(429).end();
@@ -42,6 +47,10 @@ export const control = createServer(async (req, res) => {
         server.engine_uuid,
         new URLSearchParams(management[3] || '').get('path') || undefined,
       );
+      if (result.status) {
+        res.writeHead(result.status).end();
+        return;
+      }
       res
         .writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
         .end(JSON.stringify(result));
